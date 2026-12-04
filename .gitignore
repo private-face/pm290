@@ -2,3 +2,4 @@
 __pycache__/
 *.jpeg
 *.jpg
+dist/

@@ -1,0 +1,6 @@
+; Local SELinux policy for the pm290 CUPS backend.
+; CUPS runs backends in the cupsd_t domain, which Fedora's policy does not allow
+; to use Bluetooth sockets. This grants exactly that, nothing else.
+; Install:  sudo semodule -i pm290-cups.cil
+; Remove:   sudo semodule -r pm290-cups
+(allow cupsd_t self (bluetooth_socket (create connect read write getattr setattr getopt setopt shutdown ioctl)))

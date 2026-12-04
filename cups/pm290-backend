@@ -1,0 +1,216 @@
+#!/usr/bin/python3
+"""CUPS backend for the Labelnize / Nelko PM290 label printer (Bluetooth RFCOMM).
+
+Device URI:  pm290://XXXXXXXXXXXX  (Bluetooth address without colons; CUPS
+rejects colons in the host part)
+
+The queue's PPD makes CUPS deliver 8-bit greyscale CUPS raster at 203 dpi (the
+filter chain ends in "-", so this backend receives the raster directly). Each
+page is trimmed after its last non-blank row, converted according to the job
+options and sent with the same code as the `pm290` CLI.
+
+Job options (from the PPD):
+  PM290Mode        Text | Photo | HD
+  PM290Dither      Sierra3 | Atkinson | BlueNoise | Bayer8
+  PM290Darkness    Default | 1..15
+  PM290Brightness  Darker | Normal | Lighter | Lightest
+  PM290Threshold   Light | Normal | Bold
+  PM290Feed        0 | 5 | 10 | 15 | 20   (mm of blank paper after each label)
+  PM290Trim        Both | End   (cut blank space at both ends, or only after the content)
+  PM290Scale       Fill | AsIs  (crop side margins and scale to the full 48 mm width)
+"""
+
+import os
+import re
+import shlex
+import struct
+import sys
+
+sys.path.insert(0, os.environ.get("PM290_LIB", "/usr/lib/pm290"))  # PM290_LIB: testing
+
+CUPS_BACKEND_OK = 0
+CUPS_BACKEND_FAILED = 1
+CUPS_BACKEND_RETRY = 6
+
+DITHERS = {"Sierra3": "sierra3", "Atkinson": "atkinson", "BlueNoise": "bluenoise", "Bayer8": "bayer8"}
+BRIGHTNESS = {"Darker": 0.75, "Normal": 1.0, "Lighter": 1.35, "Lightest": 1.7}
+THRESHOLDS = {"Light": 110, "Normal": 160, "Bold": 210}
+BLANK = 250  # rows whose pixels are all >= this count as blank when trimming
+
+
+def log(level: str, msg: str) -> None:
+    print(f"{level}: {msg}", file=sys.stderr, flush=True)
+
+
+def parse_options(s: str) -> dict:
+    opts = {}
+    for tok in shlex.split(s or ""):
+        k, _, v = tok.partition("=")
+        opts[k] = v if v else "true"
+    return opts
+
+
+# --------------------------------------------------------------------------- raster
+
+def _read_exact(f, n: int) -> bytes:
+    buf = b""
+    while len(buf) < n:
+        chunk = f.read(n - len(buf))
+        if not chunk:
+            break
+        buf += chunk
+    return buf
+
+
+def read_raster_pages(f):
+    """Yield (width, height, rows) for each page of a CUPS raster stream, with
+    rows as 8-bit lightness (255 = white). Supports RaS2 (compressed) and RaS3."""
+    sync = _read_exact(f, 4)
+    if sync in (b"RaS3", b"RaS2"):
+        end = ">"
+    elif sync in (b"3SaR", b"2SaR"):
+        end = "<"
+    else:
+        raise ValueError(f"unsupported raster sync word {sync!r}")
+    compressed = sync in (b"RaS2", b"2SaR")
+    while True:
+        hdr = _read_exact(f, 1796)
+        if len(hdr) < 1796:
+            return
+        u = lambda off: struct.unpack_from(end + "I", hdr, off)[0]  # noqa: E731
+        width, height = u(372), u(376)
+        bpc, bpp, bpl = u(384), u(388), u(392)
+        order, space = u(396), u(400)
+        if bpc != 8 or bpp != 8 or order != 0:
+            raise ValueError(f"need 8-bit single-channel raster, got bpc={bpc} bpp={bpp} order={order}")
+        invert = space in (3,)  # CUPS_CSPACE_K: 255 = black; 18 (SW) / 0 (W): 255 = white
+        rows = []
+        if not compressed:
+            for _ in range(height):
+                rows.append(_read_exact(f, bpl))
+        else:
+            while len(rows) < height:
+                rep = _read_exact(f, 1)[0] + 1
+                line = bytearray()
+                while len(line) < bpl:
+                    n = _read_exact(f, 1)[0]
+                    if n == 128:  # rest of line is blank
+                        line.extend(b"\x00" * (bpl - len(line)) if invert else b"\xff" * (bpl - len(line)))
+                    elif n < 128:
+                        line.extend(_read_exact(f, 1) * (n + 1))
+                    else:
+                        line.extend(_read_exact(f, 257 - n))
+                rows.extend([bytes(line[:bpl])] * rep)
+            rows = rows[:height]
+        if invert:
+            rows = [bytes(255 - b for b in r) for r in rows]
+        yield width, height, rows
+
+
+# --------------------------------------------------------------------------- main
+
+def main(argv) -> int:
+    if len(argv) == 1:
+        # Discovery: offer the scheme; the address is entered when adding the queue.
+        print('direct pm290 "Unknown" "Labelnize/Nelko PM290 (Bluetooth)"')
+        return CUPS_BACKEND_OK
+    if len(argv) not in (6, 7):
+        print("Usage: pm290 job-id user title copies options [file]", file=sys.stderr)
+        return CUPS_BACKEND_FAILED
+
+    uri = os.environ.get("DEVICE_URI", "")
+    host = uri.split("://", 1)[-1].split("/", 1)[0].split("?", 1)[0]
+    digits = re.sub(r"[^0-9A-Fa-f]", "", host).upper()
+    if len(digits) != 12:
+        log("ERROR", f"bad device URI {uri!r}; expected pm290://XXXXXXXXXXXX (Bluetooth address)")
+        return CUPS_BACKEND_FAILED
+    addr = ":".join(digits[i : i + 2] for i in range(0, 12, 2))
+
+    import pm290  # noqa: E402  (after sys.path tweak)
+    from PIL import Image
+
+    opts = parse_options(argv[5])
+    mode = opts.get("PM290Mode", "Text")
+    dither = DITHERS.get(opts.get("PM290Dither", "Sierra3"), "sierra3")
+    darkness = opts.get("PM290Darkness", "Default")
+    gray = mode == "HD"
+    density = int(darkness) if darkness.isdigit() else (pm290.GRAY_DENSITY if gray else pm290.DEFAULT_DENSITY)
+    base_gamma = 1.0 if gray else pm290.DEFAULT_GAMMA
+    brightness = BRIGHTNESS.get(opts.get("PM290Brightness", "Normal"), 1.0)
+    gamma = base_gamma * brightness
+    threshold = THRESHOLDS.get(opts.get("PM290Threshold", "Normal"), 160)
+    feed = float(opts.get("PM290Feed", "15") or 15)
+    trim_start = opts.get("PM290Trim", "Both") != "End"
+    fill_width = opts.get("PM290Scale", "Fill") != "AsIs"
+
+    src = open(argv[6], "rb") if len(argv) == 7 else sys.stdin.buffer
+    jobs = []
+    for page, (w, h, rows) in enumerate(read_raster_pages(src), 1):
+        ink = [i for i, r in enumerate(rows) if min(r) < BLANK]
+        if not ink:
+            log("INFO", f"page {page} is blank, skipped")
+            continue
+        # Continuous roll: drop blank space after the content and, by default,
+        # before it too (e.g. "fit to page" centres the image on the 200 mm page).
+        first = ink[0] if trim_start else 0
+        img = Image.frombytes("L", (w, ink[-1] + 1 - first), b"".join(rows[first : ink[-1] + 1]))
+        if fill_width:
+            # Crop blank side margins (e.g. an app's page margins) and scale the
+            # content up to the full print-head width, keeping its aspect ratio.
+            x0, _, x1, _ = img.point(lambda v: 255 if v < BLANK else 0).getbbox()
+            img = img.crop((x0, 0, x1, img.height))
+            if img.width < pm290.HEAD_DOTS:
+                scale = pm290.HEAD_DOTS / img.width
+                img = img.resize((pm290.HEAD_DOTS, max(1, round(img.height * scale))), Image.Resampling.LANCZOS)
+            w = img.width
+        if w > pm290.HEAD_DOTS:  # crop to the print head, centred
+            x0 = (w - pm290.HEAD_DOTS) // 2
+            img = img.crop((x0, 0, x0 + pm290.HEAD_DOTS, img.height))
+        page_mode = mode
+        if gray and not pm290.gray_fits(img.height, feed):
+            # The printer cannot take greyscale jobs over ~128 KB (~70 mm with the
+            # default feed): print this page as a dithered 1-bit photo instead.
+            log("WARNING", f"page {page}: {pm290.dots_to_mm(img.height):.0f} mm is longer than the "
+                           f"greyscale limit (~{pm290.gray_max_mm(feed):.0f} mm); printing it as a 1-bit photo")
+            page_mode = "Photo"
+        if page_mode == "HD":
+            codes, size = pm290.to_gray4(img, dither, gamma)
+            jobs.append(pm290.build_gray_job(codes, size, density, feed))
+            preview = pm290.gray4_preview(codes, size)
+        else:
+            page_gamma = gamma if page_mode == mode else pm290.DEFAULT_GAMMA * brightness
+            page_density = density if (darkness.isdigit() or page_mode == mode) else pm290.DEFAULT_DENSITY
+            preview = pm290.to_bitmap(img, dither if page_mode == "Photo" else None, threshold, page_gamma)
+            jobs.append(pm290.build_job(preview, page_density, feed))
+        if os.environ.get("PM290_PREVIEW_DIR"):  # testing aid: save instead of printing
+            preview.save(os.path.join(os.environ["PM290_PREVIEW_DIR"], f"page{page}.png"))
+        log("INFO", f"page {page}: {pm290.dots_to_mm(img.height):.0f} mm, mode {page_mode}")
+    if not jobs or os.environ.get("PM290_PREVIEW_DIR"):
+        log("INFO", "nothing to print" if not jobs else "preview only, nothing sent")
+        return CUPS_BACKEND_OK
+
+    try:
+        printer = pm290.Printer(addr)
+    except PermissionError:
+        log("ERROR", "permission denied opening a Bluetooth socket: SELinux module missing? "
+                     "Run: sudo semodule -i /usr/share/pm290/pm290-cups.cil")
+        return CUPS_BACKEND_FAILED
+    except SystemExit as e:
+        log("ERROR", f"{e} (printer off, on USB power, or connected to the phone?)")
+        return CUPS_BACKEND_RETRY
+    with printer as p:
+        st = p.status()
+        if st != 0:
+            log("ERROR", f"printer not ready: {pm290.describe_status(st)}")
+            return CUPS_BACKEND_RETRY
+        for i, job in enumerate(jobs, 1):
+            log("INFO", f"printing label {i}/{len(jobs)}")
+            if not p.run_job(job):
+                log("ERROR", "printer did not confirm the end of the job (paper, lid, battery?)")
+                return CUPS_BACKEND_FAILED
+    log("INFO", "done")
+    return CUPS_BACKEND_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

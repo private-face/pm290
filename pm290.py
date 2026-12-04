@@ -215,15 +215,21 @@ class Printer:
         Returns True when the end-of-job message arrived.
         """
         self._drain()
-        # Like the app: 1 KB writes, no pacing. RFCOMM flow control blocks the
-        # writes while the printer's buffer is full (it prints as it receives),
-        # so allow long stalls on big jobs.
-        self.sock.settimeout(60)
+        # One deadline for the whole job: sending can stall for a long time
+        # (RFCOMM flow control blocks while the printer's buffer is full, since it
+        # prints as it receives), and a stuck printer must not hang us forever.
+        deadline = time.monotonic() + timeout
         for i in range(0, len(job), 1024):
-            self.send(job[i : i + 1024])
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            self.sock.settimeout(min(60.0, left))  # like the app: 1 KB writes, no pacing
+            try:
+                self.send(job[i : i + 1024])
+            except socket.timeout:
+                return False
         buf = b""
         acked: set[int] = set()
-        deadline = time.monotonic() + timeout
         self.sock.settimeout(0.2)
         try:
             while time.monotonic() < deadline:
@@ -283,6 +289,15 @@ GRAY_PALETTE = (
     (0, 0), (38, 4), (56, 5), (92, 6), (102, 7), (117, 8), (153, 9), (217, 10), (255, 15),
 )
 GRAY_DENSITY = 15  # what the Labelnize app uses for its "HD" mode
+GRAY_SHIFT_DOTS = 12  # greyscale rows print rotated right by this much (measured; see build_gray_job)
+# Largest greyscale job the printer accepts (tested: 127 KB printed, 157 KB was
+# never printed or ran away). At full width that is ~85 mm including the feed.
+GRAY_MAX_JOB_BYTES = 128 * 1024
+
+
+def gray_max_mm(feed_mm: float = 0.0, width_dots: int = 384) -> float:
+    """Longest greyscale label (image only) that fits GRAY_MAX_JOB_BYTES."""
+    return dots_to_mm((GRAY_MAX_JOB_BYTES - 200) // (width_dots // 2)) - feed_mm
 
 
 def _bayer(n: int) -> list[list[int]]:
@@ -606,7 +621,15 @@ def build_gray_job(codes: bytearray, size: tuple[int, int], density: int, feed_m
     w, h = size
     rows = h + mm_to_dots(feed_mm)
     packed = bytes((codes[i] << 4) | codes[i + 1] for i in range(0, len(codes), 2))
-    data = packed + b"\xff" * ((w // 2) * (rows - h))
+    # Firmware quirk (tested, consistent): greyscale rows print rotated right by
+    # GRAY_SHIFT_DOTS (12) dots, the last 1.5 mm wrapping to the left edge; 1-bit jobs are not
+    # affected. Pre-rotate each row left by the same amount to cancel it.
+    wb = w // 2
+    k = GRAY_SHIFT_DOTS // 2  # 2 pixels per byte
+    packed = b"".join(
+        packed[i + k : i + wb] + packed[i : i + k] for i in range(0, len(packed), wb)
+    )
+    data = packed + b"\xff" * (wb * (rows - h))
     return (
         f"SIZE {dots_to_mm(w):.1f} mm,{dots_to_mm(rows):.1f} mm\r\n"
         "GAP 0,0\r\n"
@@ -618,8 +641,18 @@ def build_gray_job(codes: bytearray, size: tuple[int, int], density: int, feed_m
     ).encode() + data + b"\r\n"
 
 
+def gray_fits(height_dots: int, feed_mm: float, width_dots: int = HEAD_DOTS) -> bool:
+    """Whether a greyscale job of this size fits the printer's ~128 KB limit."""
+    return (width_dots // 2) * (height_dots + mm_to_dots(feed_mm)) + 200 <= GRAY_MAX_JOB_BYTES
+
+
 def print_image(img: Image.Image, args) -> None:
     gray = args.gray
+    if gray and not gray_fits(img.height, args.feed):
+        print(f"Note: greyscale labels are limited to about {gray_max_mm(args.feed):.0f} mm "
+              "by the printer; printing this one as a dithered 1-bit photo instead.")
+        gray = False
+        args.dither = args.dither or DEFAULT_DITHER
     gamma = args.gamma if args.gamma is not None else (1.0 if gray else DEFAULT_GAMMA)
     density = args.density or (GRAY_DENSITY if gray else DEFAULT_DENSITY)
     if gray:

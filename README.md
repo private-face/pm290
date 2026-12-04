@@ -96,6 +96,16 @@ In that mode each dot gets one of 16 heat levels instead of on/off.
   leaving about 8 distinct tones (`GRAY_PALETTE` in `pm290.py`). The image is
   error-diffused over those measured tones (`--dither` picks the method; Sierra-3 by
   default). That corrects the response and avoids banding.
+- **Shift:** the printer prints every greyscale row shifted right by 12 dots
+  (about 1.5 mm), with the cut-off end wrapping to the left edge. It does this
+  consistently, and 1-bit jobs aren't affected. The tool pre-shifts greyscale rows
+  the other way (`GRAY_SHIFT_DOTS`); the value was measured with outline-box test strips.
+- **Length limit:** the printer doesn't accept greyscale jobs over about 128 KB.
+  Tested: an 80 mm label (127 KB) printed; a 100 mm one (157 KB) was never printed,
+  and an even longer one printed and then repeated its end. At full width that
+  allows labels of up to about 70 mm with the default 15 mm feed. Longer greyscale
+  labels automatically print as a dithered 1-bit photo, with a note in the output
+  or the CUPS log.
 - **Speed:** HD jobs are 4 times larger and print more slowly than 1-bit ones. A
   48 x 48 mm photo takes about 17 s instead of 8 s.
 
@@ -130,3 +140,65 @@ correction off.
 
 The printer can't feed paper backwards. After a tear, the next label starts with about
 10 mm of blank paper, because that is the stretch between the print head and the tear bar.
+
+## Printing from apps (CUPS)
+
+`cups/` holds a CUPS backend (`pm290-backend`), a PPD and a SELinux policy module.
+`packaging/` builds them into a `pm290-cups` noarch RPM that bundles `pm290.py`.
+
+**How it works:** CUPS renders each page to 203 dpi, 8-bit greyscale raster using its
+standard filters. The PPD ends the filter chain in `-`, so the backend receives the
+raster directly. For each page, the backend:
+
+1. trims the blank space before and after the content;
+2. optionally crops the side margins and scales the content to the full 48 mm;
+3. converts it according to the job options;
+4. prints it over Bluetooth with the same code as the CLI.
+
+### Install (Fedora Silverblue)
+
+```bash
+# build (needs rpmbuild, e.g. in a toolbox/distrobox container)
+packaging/build-rpm.sh
+# layer it; then reboot, or: sudo rpm-ostree apply-live
+rpm-ostree install dist/pm290-cups-*.noarch.rpm
+# once: CUPS runs backends in the cupsd_t SELinux domain, which may not use Bluetooth
+sudo semodule -i /usr/share/pm290/pm290-cups.cil
+# add the queue (Bluetooth address without colons; CUPS rejects them in URIs)
+lpadmin -p PM290 -E -v pm290://AABBCCDDEEFF -m pm290.ppd -D "Labelnize PM290" \
+        -o print-scaling-default=fit -o pdfAutoRotate-default=false
+```
+
+To replace an installed version:
+
+```bash
+rpm-ostree uninstall pm290-cups --install dist/pm290-cups-NEW.noarch.rpm
+```
+
+`pdfAutoRotate=false` stops CUPS from turning landscape pages (e.g. a 48 x 10 mm label)
+90 degrees and stretching them along the roll. Rotate in the app if you want that.
+
+After an update that changes the PPD, run `lpadmin -p PM290 -m pm290.ppd` so the queue
+picks up the new options.
+
+### Print options
+
+| Option | Choices |
+|---|---|
+| Media Size | 48 mm x Auto (up to 200 mm; trimmed to the content) |
+| Print Mode | Text and line art (default), Photo (1-bit dithered), Photo greyscale (HD) |
+| Dithering | Sierra-3, Atkinson, Blue noise, Bayer 8x8 |
+| Brightness | Darker / Normal / Lighter / Lightest. Gamma before dithering; photo modes only |
+| Text Weight | Light / Normal / Bold. Black/white threshold; text mode only |
+| Darkness | Printer default (8, HD 15) or 1-15. The printer's heat setting |
+| Feed After Label | 0 / 5 / 10 / 15 (default) / 20 mm |
+| Scale to Width | Fill 48 mm (default: crop side margins and enlarge) / As laid out |
+| Trim Blank Space | Before and after the content (default) / Only after |
+
+Example: `lp -d PM290 -o PM290Mode=HD -o PM290Dither=BlueNoise photo.jpg`
+
+### Troubleshooting
+
+The backend logs to the CUPS journal: `journalctl -u cups`. "Permission denied" when
+opening a Bluetooth socket means the SELinux module isn't installed. If the printer is
+off or connected to the phone, CUPS retries the job later.

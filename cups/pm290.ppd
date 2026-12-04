@@ -1,0 +1,143 @@
+*PPD-Adobe: "4.3"
+*% Labelnize / Nelko PM290 thermal label printer, Bluetooth.
+*% Used with the pm290 CUPS backend (device URI pm290://XXXXXXXXXXXX).
+*% CUPS renders 8-bit greyscale raster at 203 dpi; the backend trims each page
+*% after its last non-blank row and converts it per the PM290* options.
+*FormatVersion: "4.3"
+*FileVersion: "1.0"
+*LanguageVersion: English
+*LanguageEncoding: ISOLatin1
+*PCFileName: "PM290.PPD"
+*Manufacturer: "Labelnize"
+*Product: "(PM290)"
+*ModelName: "Labelnize PM290"
+*ShortNickName: "Labelnize PM290"
+*NickName: "Labelnize PM290 (pm290 backend)"
+*PSVersion: "(3010.000) 0"
+*LanguageLevel: "3"
+*ColorDevice: False
+*DefaultColorSpace: Gray
+*FileSystem: False
+*Throughput: "1"
+*LandscapeOrientation: Plus90
+*TTRasterizer: Type42
+*cupsVersion: 2.4
+*cupsManualCopies: True
+*cupsFilter2: "application/vnd.cups-raster application/vnd.cups-raster 0 -"
+
+*OpenUI *ColorModel/Color Mode: PickOne
+*OrderDependency: 10 AnySetup *ColorModel
+*DefaultColorModel: Gray
+*ColorModel Gray/Grayscale: "<</cupsColorOrder 0/cupsColorSpace 18/cupsBitsPerColor 8/cupsBitsPerPixel 8>>setpagedevice"
+*CloseUI: *ColorModel
+
+*OpenUI *Resolution/Resolution: PickOne
+*OrderDependency: 10 AnySetup *Resolution
+*DefaultResolution: 203dpi
+*Resolution 203dpi/203 dpi: "<</HWResolution[203 203]>>setpagedevice"
+*CloseUI: *Resolution
+
+*% 48 mm printable width = 384 dots at 203 dpi = 136.2 pt. Continuous roll: the
+*% page is 200 mm long and the backend cuts it after the content.
+*OpenUI *PageSize/Media Size: PickOne
+*OrderDependency: 10 AnySetup *PageSize
+*DefaultPageSize: w136h567
+*PageSize w136h567/48 mm x Auto (up to 200 mm): "<</PageSize[136.2 566.9]/ImagingBBox null>>setpagedevice"
+*CloseUI: *PageSize
+
+*OpenUI *PageRegion: PickOne
+*OrderDependency: 10 AnySetup *PageRegion
+*DefaultPageRegion: w136h567
+*PageRegion w136h567/48 mm x Auto (up to 200 mm): "<</PageSize[136.2 566.9]/ImagingBBox null>>setpagedevice"
+*CloseUI: *PageRegion
+
+*DefaultImageableArea: w136h567
+*ImageableArea w136h567/48 mm x Auto (up to 200 mm): "0 0 136.2 566.9"
+*DefaultPaperDimension: w136h567
+*PaperDimension w136h567/48 mm x Auto (up to 200 mm): "136.2 566.9"
+
+*OpenGroup: PM290/Label Printer
+
+*OpenUI *PM290Mode/Print Mode: PickOne
+*OrderDependency: 20 AnySetup *PM290Mode
+*DefaultPM290Mode: Text
+*PM290Mode Text/Text and line art: ""
+*PM290Mode Photo/Photo (1-bit, dithered): ""
+*PM290Mode HD/Photo greyscale (HD): ""
+*CloseUI: *PM290Mode
+
+*OpenUI *PM290Dither/Dithering (photos): PickOne
+*OrderDependency: 20 AnySetup *PM290Dither
+*DefaultPM290Dither: Sierra3
+*PM290Dither Sierra3/Sierra-3 (worms): ""
+*PM290Dither Atkinson/Atkinson (worms, crisp highlights): ""
+*PM290Dither BlueNoise/Blue noise: ""
+*PM290Dither Bayer8/Bayer 8x8 (crosshatch): ""
+*CloseUI: *PM290Dither
+
+*OpenUI *PM290Brightness/Brightness (photos): PickOne
+*OrderDependency: 20 AnySetup *PM290Brightness
+*DefaultPM290Brightness: Normal
+*PM290Brightness Darker/Darker: ""
+*PM290Brightness Normal/Normal: ""
+*PM290Brightness Lighter/Lighter: ""
+*PM290Brightness Lightest/Lightest: ""
+*CloseUI: *PM290Brightness
+
+*OpenUI *PM290Threshold/Text Weight: PickOne
+*OrderDependency: 20 AnySetup *PM290Threshold
+*DefaultPM290Threshold: Normal
+*PM290Threshold Light/Light: ""
+*PM290Threshold Normal/Normal: ""
+*PM290Threshold Bold/Bold: ""
+*CloseUI: *PM290Threshold
+
+*OpenUI *PM290Darkness/Darkness: PickOne
+*OrderDependency: 20 AnySetup *PM290Darkness
+*DefaultPM290Darkness: Default
+*PM290Darkness Default/Printer default (8, HD 15): ""
+*PM290Darkness 1/1 (lightest): ""
+*PM290Darkness 2/2: ""
+*PM290Darkness 3/3: ""
+*PM290Darkness 4/4: ""
+*PM290Darkness 5/5: ""
+*PM290Darkness 6/6: ""
+*PM290Darkness 7/7: ""
+*PM290Darkness 8/8: ""
+*PM290Darkness 9/9: ""
+*PM290Darkness 10/10: ""
+*PM290Darkness 11/11: ""
+*PM290Darkness 12/12: ""
+*PM290Darkness 13/13: ""
+*PM290Darkness 14/14: ""
+*PM290Darkness 15/15 (darkest): ""
+*CloseUI: *PM290Darkness
+
+*OpenUI *PM290Feed/Feed After Label: PickOne
+*OrderDependency: 20 AnySetup *PM290Feed
+*DefaultPM290Feed: 15
+*PM290Feed 0/None: ""
+*PM290Feed 5/5 mm: ""
+*PM290Feed 10/10 mm (stops at the tear bar): ""
+*PM290Feed 15/15 mm: ""
+*PM290Feed 20/20 mm: ""
+*CloseUI: *PM290Feed
+
+*OpenUI *PM290Scale/Scale to Width: PickOne
+*OrderDependency: 20 AnySetup *PM290Scale
+*DefaultPM290Scale: Fill
+*PM290Scale Fill/Fill 48 mm (crop side margins, enlarge): ""
+*PM290Scale AsIs/As laid out: ""
+*CloseUI: *PM290Scale
+
+*OpenUI *PM290Trim/Trim Blank Space: PickOne
+*OrderDependency: 20 AnySetup *PM290Trim
+*DefaultPM290Trim: Both
+*PM290Trim Both/Before and after the content: ""
+*PM290Trim End/Only after the content (keep top margin): ""
+*CloseUI: *PM290Trim
+
+*CloseGroup: PM290
+
+*DefaultFont: Courier
+*Font Courier: Standard "(002.004S)" Standard ROM
