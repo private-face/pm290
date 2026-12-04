@@ -104,19 +104,24 @@ noticeably lighter or darker, re-measuring the strip will improve the result.
 
 ### Dithering
 
-The printer only takes 1-bit bitmaps, so all greyscale conversion happens on the host.
-Without `--dither`, each pixel is set black or white at `--threshold`. That is the right
-choice for text, barcodes and line art.
+The printer takes either 1-bit bitmaps or, with `--gray`, 16 grey levels. In both cases
+all tone conversion happens on the host. Without `--dither` (and without `--gray`), each
+pixel is set black or white at `--threshold`. That is the right choice for text,
+barcodes and line art.
 
-| `--dither METHOD` | Character |
-|---|---|
-| `sierra3` (default) | 3-row Sierra error diffusion. Smooth, with few artifacts. |
-| `atkinson` | Spreads only 6/8 of the error, so highlights stay crisp and dots spread less. Good for thermal printing, but shadows and highlights clip sooner. |
-| `floyd` | Floyd-Steinberg (Pillow's built-in). |
-| `bayer4` | 4x4 ordered dither: a regular cross-hatch pattern with no error spreading. Holds up best on very low-detail or high-contrast images. |
+There are three looks, and each method works in both 1-bit and `--gray` mode:
+
+| `--dither METHOD` | Pattern | Character |
+|---|---|---|
+| `sierra3` (default) | worms | 3-row Sierra error diffusion. Smooth, detailed, with few artifacts. |
+| `atkinson` | worms | Spreads only 6/8 of the error, so highlights stay crisp and dots spread less. Shadows and highlights clip sooner. |
+| `bluenoise` | noise | Ordered dither with a 64x64 blue-noise threshold map (void-and-cluster). An even, grain-like texture with no worms and no grid. |
+| `bayer8` | crosshatch | 8x8 Bayer ordered dither: a regular cross-hatch pattern with 64 tone steps. A retro look that suits flat areas and graphics. |
 
 The error-diffusion methods scan in alternating directions (serpentine) to avoid
-directional streaks.
+directional streaks. The ordered methods (`bluenoise`, `bayer8`) treat every pixel
+independently. That makes them very fast, and an edit in one part of an image doesn't
+change the pattern elsewhere.
 
 Brightness correction: thermal dots bleed, so dithered mid-tones print darker than they
 look on screen. When dithering, a gamma curve is applied first (`--gamma`, default 1.5,

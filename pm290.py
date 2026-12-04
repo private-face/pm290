@@ -21,6 +21,8 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import base64
+import errno
 import os
 import re
 import socket
@@ -117,17 +119,24 @@ class Printer:
     def __init__(self, addr: str, verbose: bool = False):
         self.addr = addr
         self.verbose = verbose
-        self.sock = socket.socket(
-            socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM
-        )
-        self.sock.settimeout(15)
-        try:
-            self.sock.connect((addr, RFCOMM_CHANNEL))
-        except OSError as e:
-            sys.exit(
-                f"Cannot connect to {addr}: {e}\n"
-                "Is the printer on, off USB power, and not connected to the phone app?"
+        for attempt in range(6):
+            self.sock = socket.socket(
+                socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM
             )
+            self.sock.settimeout(15)
+            try:
+                self.sock.connect((addr, RFCOMM_CHANNEL))
+                break
+            except OSError as e:
+                self.sock.close()
+                # EBUSY: the previous link (e.g. the last print) is still closing.
+                if e.errno == errno.EBUSY and attempt < 5:
+                    time.sleep(1.5)
+                    continue
+                sys.exit(
+                    f"Cannot connect to {addr}: {e}\n"
+                    "Is the printer on, off USB power, and not connected to the phone app?"
+                )
         self.sock.settimeout(2)
 
     def close(self) -> None:
@@ -263,8 +272,6 @@ DIFFUSION_KERNELS = {
         (-2, 1, 2), (-1, 1, 4), (0, 1, 5), (1, 1, 4), (2, 1, 2),
         (-1, 2, 2), (0, 2, 3), (1, 2, 2),
     ), 32),
-    # Floyd-Steinberg (used for --gray; 1-bit mode uses Pillow's built-in version).
-    "floyd": (((1, 0, 7), (-1, 1, 3), (0, 1, 5), (1, 1, 1)), 16),
 }
 BW_PALETTE = ((0, 0), (255, 255))  # (printed lightness 0-255, output code)
 # Greyscale ("HD") mode: 4-bit levels 0 (black) .. 15 (white). Lightness of each
@@ -276,13 +283,94 @@ GRAY_PALETTE = (
     (0, 0), (38, 4), (56, 5), (92, 6), (102, 7), (117, 8), (153, 9), (217, 10), (255, 15),
 )
 GRAY_DENSITY = 15  # what the Labelnize app uses for its "HD" mode
-BAYER4 = (
-    (0, 8, 2, 10),
-    (12, 4, 14, 6),
-    (3, 11, 1, 9),
-    (15, 7, 13, 5),
+
+
+def _bayer(n: int) -> list[list[int]]:
+    """Recursive Bayer index matrix of size n x n (n a power of two)."""
+    if n == 1:
+        return [[0]]
+    m = _bayer(n // 2)
+    h = n // 2
+    return [[4 * m[y % h][x % h] + (0, 2, 3, 1)[(y // h) * 2 + (x // h)] for x in range(n)] for y in range(n)]
+
+
+# Ordered-dither threshold maps, as (size, ranks 0..size*size-1 row-major).
+BAYER8 = (8, [v for row in _bayer(8) for v in row])
+# 64x64 blue-noise map (void-and-cluster, sigma 1.5, toroidal), ranks scaled to
+# 0..255 (each value 16 times). Generated once; tiles seamlessly.
+_BLUENOISE64_B64 = (
+    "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"
+    "NQ=="
 )
-DITHER_METHODS = ("sierra3", "atkinson", "floyd", "bayer4")
+BLUENOISE64 = (64, list(base64.b64decode("".join(_BLUENOISE64_B64))))
+ORDERED_MAPS = {"bayer8": BAYER8, "bluenoise": BLUENOISE64}
+# Three looks: error diffusion ("worms": sierra3, atkinson), blue noise ("noise"),
+# Bayer 8x8 ("crosshatch").
+DITHER_METHODS = ("sierra3", "atkinson", "bluenoise", "bayer8")
 DEFAULT_DITHER = "sierra3"
 DEFAULT_GAMMA = 1.5
 
@@ -331,21 +419,29 @@ def error_diffuse(img: Image.Image, method: str, palette=BW_PALETTE) -> bytearra
     return out
 
 
-def ordered_bayer4(img: Image.Image, palette=BW_PALETTE) -> bytearray:
-    """4x4 Bayer ordered dither between the two palette entries around each pixel."""
+def ordered_dither(img: Image.Image, method: str, palette=BW_PALETTE) -> bytearray:
+    """Ordered dither with a tiled threshold map (Bayer 8x8 or blue noise),
+    choosing between the two palette entries that bracket each pixel."""
+    n, ranks = ORDERED_MAPS[method]
+    levels = max(ranks) + 1
+    thresholds = [(r + 0.5) / levels for r in ranks]
     pal = sorted(palette)
+    # per lightness 0..255: (lower value, lower code, upper code, span)
+    bracket = []
+    for v in range(256):
+        for (a, ca), (b, cb) in zip(pal, pal[1:]):
+            if v <= b:
+                bracket.append((a, ca, cb, b - a))
+                break
     w, h = img.size
     src = img.tobytes()
     out = bytearray(w * h)
     for y in range(h):
-        row = BAYER4[y % 4]
+        trow = thresholds[(y % n) * n : (y % n + 1) * n]
         for x in range(w):
             v = src[y * w + x]
-            t = (row[x % 4] + 0.5) / 16  # 1/32 .. 31/32
-            for (a, ca), (b, cb) in zip(pal, pal[1:]):
-                if v <= b:
-                    out[y * w + x] = cb if (v - a) / (b - a) >= t else ca
-                    break
+            a, ca, cb, span = bracket[v]
+            out[y * w + x] = cb if (v - a) / span >= trow[x % n] else ca
     return out
 
 
@@ -367,10 +463,8 @@ def to_bitmap(img: Image.Image, dither: str | None, threshold: int, gamma: float
         canvas = _canvas(img, 1.0)
         return canvas.point(lambda p: 255 if p >= threshold else 0).convert("1", dither=Image.Dither.NONE)
     canvas = _canvas(img, gamma)
-    if dither == "floyd":
-        return canvas.convert("1", dither=Image.Dither.FLOYDSTEINBERG)
-    if dither == "bayer4":
-        return _codes_to_1bit(ordered_bayer4(canvas), canvas.size)
+    if dither in ORDERED_MAPS:
+        return _codes_to_1bit(ordered_dither(canvas, dither), canvas.size)
     return _codes_to_1bit(error_diffuse(canvas, dither), canvas.size)
 
 
@@ -378,8 +472,8 @@ def to_gray4(img: Image.Image, dither: str, gamma: float) -> tuple[bytearray, tu
     """Grayscale image -> 4-bit level per pixel (0 black .. 15 white), dithered over
     the printer's measured tones (GRAY_PALETTE)."""
     canvas = _canvas(img, gamma)
-    if dither == "bayer4":
-        return ordered_bayer4(canvas, GRAY_PALETTE), canvas.size
+    if dither in ORDERED_MAPS:
+        return ordered_dither(canvas, dither, GRAY_PALETTE), canvas.size
     return error_diffuse(canvas, dither, GRAY_PALETTE), canvas.size
 
 
