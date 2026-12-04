@@ -45,7 +45,7 @@ shifted by 2 bytes.
 | Limit | Handling |
 |---|---|
 | Print head is 384 dots (48 mm at 203 dpi), centred on the 54 mm roll. A wider `BITMAP` comes out garbled, not clipped. | Every job is exactly 384 dots wide. |
-| The tear bar is about 10 mm past the print head. | Blank rows are appended (`--feed`, default 10 mm; env `PM290_FEED_MM`). |
+| The tear bar is about 10 mm past the print head. | Blank rows are appended (`--feed`, default 15 mm, which leaves a ~5 mm margin after the image; env `PM290_FEED_MM`). |
 | Bluetooth LE (GATT `ff00`) answers queries but ignored print jobs here. `ae00` is Jieli's authenticated RCSP service. | Classic RFCOMM only. |
 
 ## Setup
@@ -68,7 +68,8 @@ pm290 status                              # battery, firmware, loaded roll (NFC 
 pm290 print label.png                     # scale to the full 48 mm width
 pm290 print label.png --width 30          # at most 30 mm wide, centred
 pm290 print shot.png --rotate 90          # landscape image along the tape
-pm290 print photo.jpg --dither            # photos / greyscale (3-row Sierra)
+pm290 print photo.jpg --gray              # photos: real grey levels ("HD" mode), best quality
+pm290 print photo.jpg --dither            # photos in 1-bit (3-row Sierra), faster
 pm290 print photo.jpg --dither atkinson --gamma 1.8
 pm290 print logo.png --native --trim      # crop white margins, no upscaling
 pm290 text "Hello\nWorld" --size 10 --bold
@@ -77,8 +78,29 @@ pm290 print x.png --preview out.png       # render the 1-bit image only, do not 
 pm290 test                                # ruler + density bands
 ```
 
-Common options: `--density 1-15` (default 8), `--copies N`, `--feed MM`,
+Common options: `--density 1-15` (default 8, 15 with `--gray`), `--copies N`, `--feed MM`,
 `--threshold 0-255`, `--length MM`.
+
+### Greyscale ("HD") mode
+
+`--gray` uses the printer's greyscale bitmap mode, which Labelnize calls "Print mode: HD".
+In that mode each dot gets one of 16 heat levels instead of on/off.
+
+- **Format:** `BITMAP 0,0,48,<rows>,8,` followed by 4 bits per pixel, two pixels per
+  byte with the left pixel in the high nibble. 0 is black and 15 is white.
+- **Framing:** taken from the iOS app's HD jobs: `GAP 0,0`, `PRINT 1,1`, a trailing
+  CRLF, and **no** `ALLEND`. With `ALLEND`, greyscale jobs repeat and never finish.
+- **Density:** 15 by default, the value the app uses for HD.
+- **Tones:** the printer's response is very uneven. Measured from a photographed
+  calibration strip, levels 0-3 all print solid black and 11-15 look like bare paper,
+  leaving about 8 distinct tones (`GRAY_PALETTE` in `pm290.py`). The image is
+  error-diffused over those measured tones (`--dither` picks the method; Sierra-3 by
+  default). That corrects the response and avoids banding.
+- **Speed:** HD jobs are 4 times larger and print more slowly than 1-bit ones. A
+  48 x 48 mm photo takes about 17 s instead of 8 s.
+
+The palette was measured on pink roll paper under room light. If a roll prints
+noticeably lighter or darker, re-measuring the strip will improve the result.
 
 ### Dithering
 

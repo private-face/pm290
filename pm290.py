@@ -11,6 +11,7 @@ taken from the official Labelnize Android app). Its USB port is charge-only.
 Examples:
   pm290 status
   pm290 print label.png
+  pm290 print photo.jpg --gray           # real grey levels (HD mode)
   pm290 print photo.jpg --dither --rotate 90
   pm290 print photo.jpg --dither atkinson --gamma 1.8
   pm290 text "Hello\\nWorld" --size 10
@@ -36,7 +37,7 @@ RFCOMM_CHANNEL = 1
 # firmware garbles rows wider than 48 bytes (tested), so this is fixed.
 HEAD_DOTS = 384
 DEFAULT_DENSITY = 8
-DEFAULT_FEED_MM = float(os.environ.get("PM290_FEED_MM", "10"))  # head -> tear bar is ~10 mm
+DEFAULT_FEED_MM = float(os.environ.get("PM290_FEED_MM", "15"))  # head -> tear bar is ~10 mm, +5 mm margin
 JOB_TIMEOUT_S = 120  # max wait for the printer's end-of-job message
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "pm290")
 ADDRESS_FILE = os.path.join(CONFIG_DIR, "address")
@@ -205,7 +206,11 @@ class Printer:
         Returns True when the end-of-job message arrived.
         """
         self._drain()
-        for i in range(0, len(job), 1024):  # like the app: 1 KB writes, no pacing
+        # Like the app: 1 KB writes, no pacing. RFCOMM flow control blocks the
+        # writes while the printer's buffer is full (it prints as it receives),
+        # so allow long stalls on big jobs.
+        self.sock.settimeout(60)
+        for i in range(0, len(job), 1024):
             self.send(job[i : i + 1024])
         buf = b""
         acked: set[int] = set()
@@ -258,7 +263,19 @@ DIFFUSION_KERNELS = {
         (-2, 1, 2), (-1, 1, 4), (0, 1, 5), (1, 1, 4), (2, 1, 2),
         (-1, 2, 2), (0, 2, 3), (1, 2, 2),
     ), 32),
+    # Floyd-Steinberg (used for --gray; 1-bit mode uses Pillow's built-in version).
+    "floyd": (((1, 0, 7), (-1, 1, 3), (0, 1, 5), (1, 1, 1)), 16),
 }
+BW_PALETTE = ((0, 0), (255, 255))  # (printed lightness 0-255, output code)
+# Greyscale ("HD") mode: 4-bit levels 0 (black) .. 15 (white). Lightness of each
+# level as printed at DENSITY 15, measured from a photographed calibration strip
+# (camera sRGB, paper = 255). Levels 0-3 all print solid black and 11-15 print
+# as bare paper, so only these distinct tones are used; dithering between them
+# both corrects the printer's uneven response and avoids banding.
+GRAY_PALETTE = (
+    (0, 0), (38, 4), (56, 5), (92, 6), (102, 7), (117, 8), (153, 9), (217, 10), (255, 15),
+)
+GRAY_DENSITY = 15  # what the Labelnize app uses for its "HD" mode
 BAYER4 = (
     (0, 8, 2, 10),
     (12, 4, 14, 6),
@@ -279,9 +296,19 @@ def gamma_lut(gamma: float) -> list[int]:
     return [round(255 * (i / 255) ** (1 / gamma)) for i in range(256)]
 
 
-def error_diffuse(img: Image.Image, method: str) -> Image.Image:
-    """Serpentine error diffusion of an "L" image -> "1" image."""
+def _nearest_lut(palette) -> list[tuple[int, int]]:
+    """For each lightness 0..255, the closest palette entry (value, code)."""
+    return [min(palette, key=lambda e: abs(e[0] - v)) for v in range(256)]
+
+
+def error_diffuse(img: Image.Image, method: str, palette=BW_PALETTE) -> bytearray:
+    """Serpentine error diffusion of an "L" image to the given palette.
+
+    Returns one output code per pixel. The error is computed against the
+    palette entry's *printed* lightness, so a non-linear printer is corrected.
+    """
     kernel, div = DIFFUSION_KERNELS[method]
+    lut = _nearest_lut(palette)
     w, h = img.size
     px = [float(v) for v in img.tobytes()]
     out = bytearray(w * h)
@@ -291,9 +318,9 @@ def error_diffuse(img: Image.Image, method: str) -> Image.Image:
         for x in xs:
             i = y * w + x
             old = px[i]
-            new = 255 if old >= 128 else 0
-            out[i] = new
-            err = (old - new) / div
+            value, code = lut[min(255, max(0, round(old)))]
+            out[i] = code
+            err = (old - value) / div
             if err == 0:
                 continue
             for dx, dy, wt in kernel:
@@ -301,36 +328,66 @@ def error_diffuse(img: Image.Image, method: str) -> Image.Image:
                 ny = y + dy
                 if 0 <= nx < w and ny < h:
                     px[ny * w + nx] += err * wt
-    return Image.frombytes("L", (w, h), bytes(out)).convert("1", dither=Image.Dither.NONE)
+    return out
 
 
-def ordered_bayer4(img: Image.Image) -> Image.Image:
-    """4x4 Bayer ordered dither: regular cross-hatch pattern, no error spreading."""
+def ordered_bayer4(img: Image.Image, palette=BW_PALETTE) -> bytearray:
+    """4x4 Bayer ordered dither between the two palette entries around each pixel."""
+    pal = sorted(palette)
     w, h = img.size
     src = img.tobytes()
     out = bytearray(w * h)
     for y in range(h):
         row = BAYER4[y % 4]
         for x in range(w):
-            t = (row[x % 4] + 0.5) * 16  # thresholds 8..248
-            out[y * w + x] = 255 if src[y * w + x] >= t else 0
-    return Image.frombytes("L", (w, h), bytes(out)).convert("1", dither=Image.Dither.NONE)
+            v = src[y * w + x]
+            t = (row[x % 4] + 0.5) / 16  # 1/32 .. 31/32
+            for (a, ca), (b, cb) in zip(pal, pal[1:]):
+                if v <= b:
+                    out[y * w + x] = cb if (v - a) / (b - a) >= t else ca
+                    break
+    return out
+
+
+def _codes_to_1bit(codes: bytearray, size: tuple[int, int]) -> Image.Image:
+    return Image.frombytes("L", size, bytes(codes)).convert("1", dither=Image.Dither.NONE)
+
+
+def _canvas(img: Image.Image, gamma: float) -> Image.Image:
+    """Grayscale image already sized to fit -> centered on a head-wide white canvas."""
+    img = ImageOps.grayscale(img)
+    canvas = Image.new("L", (HEAD_DOTS, img.height), 255)
+    canvas.paste(img, ((HEAD_DOTS - img.width) // 2, 0))
+    return canvas.point(gamma_lut(gamma)) if gamma != 1.0 else canvas
 
 
 def to_bitmap(img: Image.Image, dither: str | None, threshold: int, gamma: float) -> Image.Image:
     """Grayscale image already sized to fit -> centered 1-bit image of head width."""
-    img = ImageOps.grayscale(img)
-    canvas = Image.new("L", (HEAD_DOTS, img.height), 255)
-    canvas.paste(img, ((HEAD_DOTS - img.width) // 2, 0))
     if not dither:
+        canvas = _canvas(img, 1.0)
         return canvas.point(lambda p: 255 if p >= threshold else 0).convert("1", dither=Image.Dither.NONE)
-    if gamma != 1.0:
-        canvas = canvas.point(gamma_lut(gamma))
+    canvas = _canvas(img, gamma)
     if dither == "floyd":
         return canvas.convert("1", dither=Image.Dither.FLOYDSTEINBERG)
     if dither == "bayer4":
-        return ordered_bayer4(canvas)
-    return error_diffuse(canvas, dither)
+        return _codes_to_1bit(ordered_bayer4(canvas), canvas.size)
+    return _codes_to_1bit(error_diffuse(canvas, dither), canvas.size)
+
+
+def to_gray4(img: Image.Image, dither: str, gamma: float) -> tuple[bytearray, tuple[int, int]]:
+    """Grayscale image -> 4-bit level per pixel (0 black .. 15 white), dithered over
+    the printer's measured tones (GRAY_PALETTE)."""
+    canvas = _canvas(img, gamma)
+    if dither == "bayer4":
+        return ordered_bayer4(canvas, GRAY_PALETTE), canvas.size
+    return error_diffuse(canvas, dither, GRAY_PALETTE), canvas.size
+
+
+def gray4_preview(codes: bytearray, size: tuple[int, int]) -> Image.Image:
+    """Simulated print: each level shown at its measured printed lightness."""
+    shade = {code: value for value, code in GRAY_PALETTE}
+    lut = bytes(shade.get(c, 255) for c in range(16))
+    return Image.frombytes("L", size, bytes(codes).translate(lut + bytes(240)))
 
 
 def fit_image(img: Image.Image, args) -> Image.Image:
@@ -447,19 +504,51 @@ def build_job(bitmap: Image.Image, density: int, feed_mm: float) -> bytes:
     ).encode() + data + b"\r\nALLEND\r\n"
 
 
+def build_gray_job(codes: bytearray, size: tuple[int, int], density: int, feed_mm: float) -> bytes:
+    """Greyscale ("HD") job: BITMAP mode 8, 4 bits per pixel, two pixels per byte
+    (left pixel in the high nibble), 15 = white. Framed like the Labelnize iOS
+    app's HD jobs (GAP 0,0, PRINT 1,1, trailing CRLF, no ALLEND): the ALLEND
+    framing makes greyscale jobs repeat and never finish."""
+    w, h = size
+    rows = h + mm_to_dots(feed_mm)
+    packed = bytes((codes[i] << 4) | codes[i + 1] for i in range(0, len(codes), 2))
+    data = packed + b"\xff" * ((w // 2) * (rows - h))
+    return (
+        f"SIZE {dots_to_mm(w):.1f} mm,{dots_to_mm(rows):.1f} mm\r\n"
+        "GAP 0,0\r\n"
+        "DIRECTION 1,1\r\n"
+        f"DENSITY {density}\r\n"
+        "CLS\r\n"
+        "PRINT 1,1\r\n"
+        f"BITMAP 0,0,{w // 8},{rows},8,"
+    ).encode() + data + b"\r\n"
+
+
 def print_image(img: Image.Image, args) -> None:
-    bitmap = to_bitmap(img, args.dither, args.threshold, args.gamma)
-    w, h = bitmap.size
-    print(f"Image: {w}x{h} dots = {dots_to_mm(w):.1f} x {dots_to_mm(h):.1f} mm (+{args.feed:g} mm feed)")
+    gray = args.gray
+    gamma = args.gamma if args.gamma is not None else (1.0 if gray else DEFAULT_GAMMA)
+    density = args.density or (GRAY_DENSITY if gray else DEFAULT_DENSITY)
+    if gray:
+        codes, size = to_gray4(img, args.dither or DEFAULT_DITHER, gamma)
+        preview = gray4_preview(codes, size)
+    else:
+        preview = to_bitmap(img, args.dither, args.threshold, gamma)
+        size = preview.size
+    w, h = size
+    print(f"Image: {w}x{h} dots = {dots_to_mm(w):.1f} x {dots_to_mm(h):.1f} mm (+{args.feed:g} mm feed)"
+          f"{', greyscale' if gray else ''}")
     if args.preview:
-        bitmap.save(args.preview)
+        preview.save(args.preview)
         print(f"Preview written to {args.preview}; nothing printed.")
         return
     with Printer(find_address(), args.verbose) as p:
         st = p.status()
         if st != 0x00:
             sys.exit(f"Printer not ready: {describe_status(st)}")
-        job = build_job(bitmap, args.density, args.feed)
+        if gray:
+            job = build_gray_job(codes, size, density, args.feed)
+        else:
+            job = build_job(preview, density, args.feed)
         t0 = time.monotonic()
         for i in range(args.copies):
             if args.copies > 1:
@@ -525,14 +614,17 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def job_opts(sp):
-        sp.add_argument("--density", type=int, default=DEFAULT_DENSITY, choices=range(1, 16), metavar="1-15",
-                        help=f"print darkness (default {DEFAULT_DENSITY})")
+        sp.add_argument("--gray", action="store_true",
+                        help="greyscale (\"HD\") mode: real grey levels, dithered over the printer's tones")
+        sp.add_argument("--density", type=int, default=None, choices=range(1, 16), metavar="1-15",
+                        help=f"print darkness (default {DEFAULT_DENSITY}, {GRAY_DENSITY} with --gray)")
         sp.add_argument("--feed", type=float, default=DEFAULT_FEED_MM, help="blank mm after the image so it clears the tear bar (default %(default)s; env PM290_FEED_MM)")
         sp.add_argument("--copies", type=int, default=1)
         sp.add_argument("--dither", nargs="?", const=DEFAULT_DITHER, choices=DITHER_METHODS, metavar="METHOD",
                         help=f"dither greyscale (photos): {', '.join(DITHER_METHODS)} (default {DEFAULT_DITHER})")
-        sp.add_argument("--gamma", type=float, default=DEFAULT_GAMMA,
-                        help="brightness correction for dot gain when dithering; >1 lightens, 1 = off (default %(default)s)")
+        sp.add_argument("--gamma", type=float, default=None,
+                        help=f"brightness correction when dithering; >1 lightens, 1 = off "
+                             f"(default {DEFAULT_GAMMA}, 1.0 with --gray since its palette is calibrated)")
         sp.add_argument("--threshold", type=int, default=160, help="black/white cutoff 0-255 when not dithering")
         sp.add_argument("--preview", metavar="PNG", help="write the 1-bit image to PNG instead of printing")
         sp.add_argument("--rotate", type=int, default=0, choices=(0, 90, 180, 270), help="rotate clockwise first")
