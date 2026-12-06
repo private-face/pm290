@@ -2,6 +2,8 @@
 name = "pm290"
 version = "0.1.0"
 description = "Linux CLI for the Labelnize/Nelko PM290 thermal label printer (Bluetooth RFCOMM, TSPL subset)"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
 requires-python = ">=3.10"
 dependencies = ["pillow>=10"]
 

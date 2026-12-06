@@ -1,14 +1,16 @@
 Name:           pm290-cups
-Version:        0.1.7
+Version:        0.1.8
 Release:        1%{?dist}
 Summary:        CUPS backend and PPD for the Labelnize/Nelko PM290 label printer
-License:        LicenseRef-Unspecified
+License:        MIT AND LicenseRef-libdither
 BuildArch:      noarch
 
 Source0:        pm290.py
 Source1:        pm290-backend
 Source2:        pm290.ppd
 Source3:        pm290-cups.cil
+Source4:        LICENSE
+Source5:        THIRD_PARTY_NOTICES
 
 Requires:       python3
 Requires:       python3-pillow
@@ -30,6 +32,7 @@ Find the printer with `lpinfo -v --include-schemes pm290` and add a queue with:
     -o print-scaling-default=fit -o pdfAutoRotate-default=false
 
 %prep
+cp -p %{SOURCE4} %{SOURCE5} .
 
 %build
 
@@ -44,8 +47,13 @@ install -Dm0644 %{SOURCE3} %{buildroot}%{_datadir}/pm290/pm290-cups.cil
 %{_prefix}/lib/cups/backend/pm290
 %{_datadir}/cups/model/pm290.ppd
 %{_datadir}/pm290/pm290-cups.cil
+%license LICENSE THIRD_PARTY_NOTICES
 
 %changelog
+* Sun Dec 06 2026 pm290 project - 0.1.8-1
+- MIT licence; libdither notice for the Zhou-Fang tables
+- pm290 scan: list printed before the hint; clearer message when nothing is found
+
 * Sun Dec 06 2026 pm290 project - 0.1.7-1
 - Device discovery: lpinfo/printer setup lists nearby PM290 printers
 - 1284 device ID in the PPD for automatic driver matching

@@ -348,7 +348,8 @@ DIFFUSION_KERNELS = {
 # random threshold whose strength also depends on the tone, to break up the
 # regular patterns plain error diffusion forms near 1/4, 1/3 and 1/2 grey. Tables
 # for tones 0..127 (mirrored for 128..255), normalised from libdither
-# (github.com/robertkist/libdither, BSD-style licence).
+# (github.com/robertkist/libdither, Copyright (C) 2022-2025 Robert Kist, BSD-style
+# licence; see THIRD_PARTY_NOTICES).
 ZHOU_FANG_WEIGHTS = (
     (0.7222, 0.0, 0.2778), (0.7226, 0.0, 0.2774), (0.6824, 0.0009, 0.3167), (0.6376, 0.0, 0.3624),
     (0.62, 0.0, 0.38), (0.6066, 0.038, 0.3554), (0.5931, 0.076, 0.3309), (0.5797, 0.114, 0.3063),

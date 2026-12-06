@@ -246,3 +246,9 @@ Example: `lp -d PM290 -o PM290Mode=HD -o PM290Dither=BlueNoise photo.jpg`
 The backend logs to the CUPS journal: `journalctl -u cups`. "Permission denied" when
 opening a Bluetooth socket means the SELinux module isn't installed. If the printer is
 off or connected to the phone, CUPS retries the job later.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The Zhou-Fang dithering tables come from
+[libdither](https://github.com/robertkist/libdither) (BSD-style licence); see
+[THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).

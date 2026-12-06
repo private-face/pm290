@@ -7,7 +7,8 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 top=$(mktemp -d)
 trap 'rm -rf "$top"' EXIT
 mkdir -p "$top/SOURCES"
-cp "$here/pm290.py" "$here/cups/pm290-backend" "$here/cups/pm290.ppd" "$here/cups/pm290-cups.cil" "$top/SOURCES/"
+cp "$here/pm290.py" "$here/cups/pm290-backend" "$here/cups/pm290.ppd" "$here/cups/pm290-cups.cil" \
+   "$here/LICENSE" "$here/THIRD_PARTY_NOTICES" "$top/SOURCES/"
 rpmbuild -bb \
     --define "_topdir $top" \
     --define "dist .fc44" \
