@@ -56,9 +56,19 @@ uv pip install -e .
 ```
 
 No pairing is needed. Turn the printer on (off USB, not connected to the phone app). On
-the first run the tool scans for a device named `PM290` and caches its address in
-`~/.config/pm290/address`. To set the address explicitly, use
-`PM290_ADDR=XX:XX:XX:XX:XX:XX`. Don't mark the printer as "trusted" in BlueZ: BlueZ then
+the first run the tool scans for a device named `PM290*` and saves its address as the
+default printer in `~/.config/pm290/address`.
+
+Any PM290 works, and so do several:
+
+- If the default printer can't be reached, the tool scans again and uses the first PM290
+  that accepts the connection. That printer becomes the new default.
+- `pm290 scan` lists nearby printers, and `pm290 use ADDRESS` makes one the default.
+- `--printer ADDRESS` (or `PM290_ADDR=...`) picks one for a single command, with no
+  fallback. Addresses work with or without colons.
+- The preview app has a Printer list ("Automatic" or a specific printer) with a Scan button.
+
+Don't mark the printer as "trusted" in BlueZ: BlueZ then
 holds an LE connection to it, which blocks the classic connection.
 
 ## Usage
@@ -190,10 +200,18 @@ packaging/build-rpm.sh
 rpm-ostree install dist/pm290-cups-*.noarch.rpm
 # once: CUPS runs backends in the cupsd_t SELinux domain, which may not use Bluetooth
 sudo semodule -i /usr/share/pm290/pm290-cups.cil
+# find the printer (it must be on); prints e.g. direct pm290://AABBCCDDEEFF
+lpinfo -v --include-schemes pm290
 # add the queue (Bluetooth address without colons; CUPS rejects them in URIs)
 lpadmin -p PM290 -E -v pm290://AABBCCDDEEFF -m pm290.ppd -D "Labelnize PM290" \
         -o print-scaling-default=fit -o pdfAutoRotate-default=false
 ```
+
+Each printer gets its own queue (`-p PM290_2 -v pm290://...` for a second one). The backend
+lists every PM290 that BlueZ knows or finds in a 6-second scan. The PPD carries the
+matching device ID (`MFG:Labelnize;MDL:PM290`), so printer setup tools that use CUPS
+discovery can offer the printer with this driver already selected. Set the two
+`-o ...-default` options by hand afterwards if you add the printer that way.
 
 To replace an installed version:
 

@@ -210,6 +210,19 @@ class Window(Gtk.ApplicationWindow):
         row += 1
 
         heading("Printer")
+        self.printer_model = Gtk.StringList()
+        self.printer_addrs = [None]
+        self.printer = Gtk.DropDown(model=self.printer_model, hexpand=True)
+        self.scan_btn = Gtk.Button(label="Scan", tooltip_text="Look for nearby PM290 printers (8 s)")
+        self.scan_btn.connect("clicked", self.on_scan)
+        pbox = Gtk.Box(spacing=6)
+        pbox.append(self.printer)
+        pbox.append(self.scan_btn)
+        self._row(g, row, "Printer", pbox,
+                  "Automatic: the default printer, or the first PM290 found if it is not reachable "
+                  "(that one then becomes the default)")
+        row += 1
+        self.set_printers([])
         self.darkness = Gtk.DropDown.new_from_strings(["Default"] + [str(i) for i in range(1, 16)])
         self._row(g, row, "Darkness", self.darkness,
                   f"Print-head heat (1-15). Default: {pm290.DEFAULT_DENSITY}, "
@@ -463,10 +476,38 @@ class Window(Gtk.ApplicationWindow):
 
     # ------------------------------------------------------------------ print
 
+    def set_printers(self, found, keep=None):
+        """Fill the printer list: Automatic, then the printers found [(addr, name)]."""
+        saved = pm290.saved_address()
+        auto = f"Automatic (default {saved})" if saved else "Automatic (first found)"
+        self.printer_addrs = [None] + [a for a, _ in found]
+        labels = [auto] + [f"{name}  {a}" + ("  (default)" if a == saved else "") for a, name in found]
+        self.printer_model.splice(0, self.printer_model.get_n_items(), labels)
+        self.printer.set_selected(self.printer_addrs.index(keep) if keep in self.printer_addrs else 0)
+
+    def on_scan(self, *_):
+        keep = self.printer_addrs[self.printer.get_selected()]
+        self.scan_btn.set_sensitive(False)
+        self.scan_btn.set_label("Scanning...")
+
+        def work():
+            found = pm290.scan_printers(8)
+            GLib.idle_add(done, found)
+
+        def done(found):
+            self.set_printers(found, keep)
+            self.scan_btn.set_label("Scan")
+            self.scan_btn.set_sensitive(True)
+            self.status.set_text(f"Found {len(found)} printer(s)." if found else
+                                 "No PM290 found. Is it on, off USB charge and not connected to the phone?")
+            return False
+        threading.Thread(target=work, daemon=True).start()
+
     def on_print(self, *_):
         if self.rendered is None or self.printing or self.busy or self.timer:
             return  # nothing yet, or the preview is out of date
         r, copies = self.rendered, int(self.copies.get_value())
+        addr = self.printer_addrs[self.printer.get_selected()]
         self.printing = True
         self.lookup_action("print").set_enabled(False)
         self.status.set_text("Connecting...")
@@ -477,9 +518,8 @@ class Window(Gtk.ApplicationWindow):
         def work():
             t0 = time.monotonic()
             try:
-                progress("Printing..." if copies == 1 else f"Copy 1/{copies}...")
-                pm290.send_jobs(r.job(), copies, progress=progress)
-                msg = f"Printed in {time.monotonic() - t0:.0f} s."
+                used = pm290.send_jobs(r.job(), copies, progress=progress, addr=addr)
+                msg = f"Printed on {used} in {time.monotonic() - t0:.0f} s."
             except SystemExit as e:
                 msg = str(e) or "Printing failed."
             except Exception as e:
@@ -489,6 +529,11 @@ class Window(Gtk.ApplicationWindow):
 
     def print_done(self, msg):
         self.printing = False
+        # the default may have changed (Automatic found another printer)
+        keep = self.printer_addrs[self.printer.get_selected()]
+        found = [(a, self.printer_model.get_string(i).split("  ")[0])
+                 for i, a in enumerate(self.printer_addrs) if a]
+        self.set_printers(found, keep)
         self.status.set_text(msg)
         self.lookup_action("print").set_enabled(self.rendered is not None)
         return False

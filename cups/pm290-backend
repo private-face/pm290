@@ -2,7 +2,9 @@
 """CUPS backend for the Labelnize / Nelko PM290 label printer (Bluetooth RFCOMM).
 
 Device URI:  pm290://XXXXXXXXXXXX  (Bluetooth address without colons; CUPS
-rejects colons in the host part)
+rejects colons in the host part). Run without arguments (CUPS device discovery,
+`lpinfo -v`), the backend lists the PM290 printers BlueZ knows or finds in a
+short scan.
 
 The queue's PPD makes CUPS deliver 8-bit greyscale CUPS raster at 203 dpi (the
 filter chain ends in "-", so this backend receives the raster directly). Each
@@ -35,6 +37,8 @@ CUPS_BACKEND_RETRY = 6
 DITHERS = {"Sierra3": "sierra3", "Atkinson": "atkinson", "ZhouFang": "zhoufang", "BlueNoise": "bluenoise", "Bayer8": "bayer8"}
 BRIGHTNESS = {"Darker": 0.75, "Normal": 1.0, "Lighter": 1.35, "Lightest": 1.7}
 THRESHOLDS = {"Light": 110, "Normal": 160, "Bold": 210}
+DISCOVERY_SCAN_S = 6  # CUPS gives backends ~10 s for discovery
+DEVICE_ID = "MFG:Labelnize;MDL:PM290;CMD:TSPL;CLS:PRINTER;"  # matches *1284DeviceID in the PPD
 BLANK = 250  # rows whose pixels are all >= this count as blank when trimming
 
 
@@ -111,8 +115,16 @@ def read_raster_pages(f):
 
 def main(argv) -> int:
     if len(argv) == 1:
-        # Discovery: offer the scheme; the address is entered when adding the queue.
-        print('direct pm290 "Unknown" "Labelnize/Nelko PM290 (Bluetooth)"')
+        # Discovery: the generic scheme (address typed in by hand), then every PM290
+        # BlueZ knows or sees in a short scan, ready to add.
+        print('direct pm290 "Unknown" "Labelnize/Nelko PM290 (Bluetooth)"', flush=True)
+        try:
+            import pm290
+            for addr, name in pm290.scan_printers(scan_s=DISCOVERY_SCAN_S):
+                print(f'direct pm290://{addr.replace(":", "")} "Labelnize PM290" '
+                      f'"Labelnize PM290 {name} ({addr})" "{DEVICE_ID}" "Bluetooth"', flush=True)
+        except Exception as e:  # discovery is best effort
+            log("DEBUG", f"PM290 discovery failed: {e}")
         return CUPS_BACKEND_OK
     if len(argv) not in (6, 7):
         print("Usage: pm290 job-id user title copies options [file]", file=sys.stderr)

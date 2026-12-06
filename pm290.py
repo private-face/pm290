@@ -10,6 +10,7 @@ taken from the official Labelnize Android app). Its USB port is charge-only.
 
 Examples:
   pm290 status
+  pm290 scan                    # list nearby printers; `pm290 use ADDR` sets the default
   pm290 print label.png
   pm290 print photo.jpg --gray           # real grey levels (HD mode)
   pm290 print photo.jpg --dither --rotate 90
@@ -72,47 +73,109 @@ def dots_to_mm(dots: int) -> float:
 # --------------------------------------------------------------------------- transport
 
 
-def _bluetoothctl_find(args: list[str], timeout: float) -> str | None:
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_BT_DEVICE = re.compile(r"Device ([0-9A-F]{2}(?::[0-9A-F]{2}){5})(?: (?:Name: |Alias: )?(.*))?$")
+PRINTER_NAME = "PM290"  # Bluetooth name prefix of the printers
+
+
+def normalize_address(text: str) -> str:
+    """'aabbccddeeff', 'AA-BB-...' or 'AA:BB:...' -> 'AA:BB:CC:DD:EE:FF'."""
+    digits = re.sub(r"[^0-9A-Fa-f]", "", text).upper()
+    if len(digits) != 12:
+        raise ValueError(f"not a Bluetooth address: {text!r}")
+    return ":".join(digits[i : i + 2] for i in range(0, 12, 2))
+
+
+def _bluetoothctl(args: list[str], timeout: float) -> str:
     try:
-        out = subprocess.run(
-            ["bluetoothctl", *args], capture_output=True, text=True, timeout=timeout
-        ).stdout
-    except (OSError, subprocess.TimeoutExpired) as e:
-        out = (e.stdout or b"").decode() if isinstance(e, subprocess.TimeoutExpired) else ""
-    m = re.search(r"Device ([0-9A-F:]{17}) PM290", out)
-    return m.group(1) if m else None
+        out = subprocess.run(["bluetoothctl", *args], capture_output=True, text=True,
+                             timeout=timeout, stdin=subprocess.DEVNULL).stdout
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+    except OSError:
+        out = ""
+    return _ANSI.sub("", out)
 
 
-def find_address(rescan: bool = False) -> str:
-    """Printer MAC: $PM290_ADDR, the cached address, a BlueZ-known device named
-    PM290*, or a short Bluetooth scan (the result is cached)."""
-    addr = os.environ.get("PM290_ADDR")
-    if addr:
-        return addr
-    if not rescan:
-        try:
-            with open(ADDRESS_FILE) as f:
-                addr = f.read().strip()
-            if addr:
-                return addr
-        except OSError:
-            pass
-        addr = _bluetoothctl_find(["devices"], 10)
-    if not addr:
-        print("Scanning for the PM290 (10 s)...", file=sys.stderr)
-        addr = _bluetoothctl_find(["--timeout", "10", "scan", "on"], 15)
-    if not addr:
-        sys.exit(
-            "PM290 not found. Turn it on (not on USB charge, not connected to the phone)\n"
-            "and try again, or set PM290_ADDR=XX:XX:XX:XX:XX:XX."
-        )
+def scan_printers(scan_s: float = 10, known: bool = True) -> list[tuple[str, str]]:
+    """PM290 printers as [(address, name)]: those BlueZ already knows (known=True),
+    plus those seen in a Bluetooth scan of scan_s seconds (0 = no scan). A known
+    printer is not necessarily switched on or in range."""
+    names: dict[str, str] = {}
+    seen: list[str] = []
+    outputs = []
+    if known:
+        outputs.append(_bluetoothctl(["devices"], 10))
+    if scan_s:
+        outputs.append(_bluetoothctl(["--timeout", str(int(scan_s)), "scan", "on"], scan_s + 5))
+    for out in outputs:
+        for line in out.splitlines():
+            if line.lstrip().startswith("[DEL]"):
+                continue
+            m = _BT_DEVICE.search(line.strip())
+            if not m:
+                continue
+            addr, name = m.group(1), (m.group(2) or "").strip()
+            if name.startswith(PRINTER_NAME):
+                names[addr] = name
+            if addr not in seen:
+                seen.append(addr)
+    return [(a, names[a]) for a in seen if a in names]
+
+
+def saved_address() -> str | None:
+    try:
+        with open(ADDRESS_FILE) as f:
+            return normalize_address(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def save_address(addr: str) -> None:
     try:
         os.makedirs(CONFIG_DIR, exist_ok=True)
         with open(ADDRESS_FILE, "w") as f:
             f.write(addr + "\n")
     except OSError:
         pass
-    return addr
+
+
+def connect_printer(addr: str | None = None, verbose: bool = False, log=None) -> "Printer":
+    """Connect to a PM290.
+
+    With an address (argument or $PM290_ADDR), only that printer is tried. Otherwise
+    the saved printer (~/.config/pm290/address) is tried first; if it is not reachable,
+    or none is saved yet, nearby PM290s are scanned for and the first that accepts
+    the connection is used and saved as the new default. SystemExit if none works."""
+    log = log or (lambda m: print(m, file=sys.stderr))
+    explicit = addr or os.environ.get("PM290_ADDR")
+    if explicit:
+        return Printer(normalize_address(explicit), verbose)
+    saved = saved_address()
+    if saved:
+        try:
+            return Printer(saved, verbose)
+        except SystemExit as e:
+            log(f"Saved printer {saved} is not reachable ({str(e).splitlines()[0]}); "
+                f"looking for another {PRINTER_NAME}...")
+    else:
+        log(f"Looking for a {PRINTER_NAME} (10 s)...")
+    found = [a for a, _ in scan_printers()]
+    # the saved one again last: it may just have been busy a moment ago
+    candidates = [a for a in found if a != saved] + [a for a in found if a == saved]
+    for a in candidates:
+        try:
+            p = Printer(a, verbose)
+        except SystemExit:
+            continue
+        if a != saved:
+            save_address(a)
+            log(f"Using the {PRINTER_NAME} at {a} (saved as the default printer).")
+        return p
+    sys.exit(
+        f"No {PRINTER_NAME} found. Turn it on (not on USB charge, not connected to the phone)\n"
+        "and try again, or pick one with --printer XX:XX:XX:XX:XX:XX (see `pm290 scan`)."
+    )
 
 
 class Printer:
@@ -789,9 +852,11 @@ class Rendered:
         return build_job(self.preview, self.density, self.feed_mm)
 
 
-def send_jobs(job: bytes, copies: int = 1, verbose: bool = False, progress=print) -> None:
-    """Connect, check the printer is ready and print `copies` copies; SystemExit on failure."""
-    with Printer(find_address(), verbose) as p:
+def send_jobs(job: bytes, copies: int = 1, verbose: bool = False, progress=print,
+              addr: str | None = None) -> str:
+    """Connect (see connect_printer), check the printer is ready and print `copies`
+    copies. Returns the printer's address; SystemExit on failure."""
+    with connect_printer(addr, verbose, progress) as p:
         st = p.status()
         if st != 0x00:
             sys.exit(f"Printer not ready: {describe_status(st)}")
@@ -800,6 +865,7 @@ def send_jobs(job: bytes, copies: int = 1, verbose: bool = False, progress=print
                 progress(f"Copy {i + 1}/{copies}...")
             if not p.run_job(job):
                 sys.exit("Printer did not confirm the end of the job (check paper/lid/battery).")
+        return p.addr
 
 
 def print_image(img: Image.Image, args) -> None:
@@ -815,7 +881,7 @@ def print_image(img: Image.Image, args) -> None:
         print(f"Preview written to {args.preview}; nothing printed.")
         return
     t0 = time.monotonic()
-    send_jobs(r.job(), args.copies, args.verbose)
+    send_jobs(r.job(), args.copies, args.verbose, addr=args.printer)
     print(f"Done in {time.monotonic() - t0:.1f} s.")
 
 
@@ -823,8 +889,8 @@ def print_image(img: Image.Image, args) -> None:
 
 
 def cmd_status(args) -> None:
-    addr = find_address()
-    with Printer(addr, args.verbose) as p:
+    with connect_printer(args.printer, args.verbose) as p:
+        addr = p.addr
         st = p.status()
         cfg = p.config()
         bat = p.battery()
@@ -864,9 +930,34 @@ def cmd_test(args) -> None:
 
 
 def cmd_selftest(args) -> None:
-    with Printer(find_address(), args.verbose) as p:
+    with connect_printer(args.printer, args.verbose) as p:
         p.send(b"SELFTEST\r\n")
         time.sleep(10)
+
+
+def cmd_scan(args) -> None:
+    saved = saved_address()
+    print(f"Scanning for {PRINTER_NAME} printers ({args.time:g} s)...", file=sys.stderr)
+    found = scan_printers(args.time)
+    if not found:
+        sys.exit(f"No {PRINTER_NAME} found. Is it on, off USB charge and not connected to the phone? "
+                 "Right after power-on it can take a few seconds to show up; try again, or with --time 20.")
+    for addr, name in found:
+        print(f"{addr}  {name}{'  (default)' if addr == saved else ''}")
+    if saved and saved not in dict(found):
+        print(f"(default {saved} not seen)")
+    sys.stdout.flush()
+    print("Pick one for a single command with --printer ADDRESS, or make it the default with "
+          "`pm290 use ADDRESS`.", file=sys.stderr)
+
+
+def cmd_use(args) -> None:
+    try:
+        addr = normalize_address(args.address)
+    except ValueError as e:
+        sys.exit(str(e))
+    save_address(addr)
+    print(f"Default printer: {addr}")
 
 
 def main() -> None:
@@ -874,7 +965,13 @@ def main() -> None:
     ap.add_argument("-v", "--verbose", action="store_true", help="show bytes sent")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    def printer_opt(sp):
+        sp.add_argument("--printer", metavar="ADDRESS",
+                        help="Bluetooth address of the printer to use (default: the saved one, "
+                             "else the first PM290 found; see `pm290 scan`)")
+
     def job_opts(sp):
+        printer_opt(sp)
         sp.add_argument("--gray", action="store_true",
                         help="greyscale (\"HD\") mode: real grey levels, dithered over the printer's tones")
         sp.add_argument("--density", type=int, default=None, choices=range(1, 16), metavar="1-15",
@@ -894,7 +991,16 @@ def main() -> None:
         sp.add_argument("--native", action="store_true", help="do not upscale; only shrink if too wide")
         sp.add_argument("--trim", action="store_true", help="crop white borders first")
 
+    sp = sub.add_parser("scan", help="list nearby PM290 printers")
+    sp.add_argument("--time", type=float, default=10, help="scan time in seconds (default %(default)s)")
+    sp.set_defaults(func=cmd_scan)
+
+    sp = sub.add_parser("use", help="make a printer the default")
+    sp.add_argument("address", help="Bluetooth address, with or without colons")
+    sp.set_defaults(func=cmd_use)
+
     sp = sub.add_parser("status", help="show printer, battery and roll info")
+    printer_opt(sp)
     sp.set_defaults(func=cmd_status)
 
     sp = sub.add_parser("print", help="print an image file")
@@ -916,6 +1022,7 @@ def main() -> None:
     sp.set_defaults(func=cmd_test)
 
     sp = sub.add_parser("selftest", help="print the built-in self-test page")
+    printer_opt(sp)
     sp.set_defaults(func=cmd_selftest)
 
     args = ap.parse_args()

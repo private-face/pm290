@@ -1,5 +1,5 @@
 Name:           pm290-cups
-Version:        0.1.6
+Version:        0.1.7
 Release:        1%{?dist}
 Summary:        CUPS backend and PPD for the Labelnize/Nelko PM290 label printer
 License:        LicenseRef-Unspecified
@@ -25,7 +25,7 @@ CUPS runs backends in the cupsd_t SELinux domain, which may not use Bluetooth
 sockets; allow it once with:
   sudo semodule -i /usr/share/pm290/pm290-cups.cil
 
-Add a queue with:
+Find the printer with `lpinfo -v --include-schemes pm290` and add a queue with:
   lpadmin -p PM290 -E -v pm290://XXXXXXXXXXXX -m pm290.ppd \
     -o print-scaling-default=fit -o pdfAutoRotate-default=false
 
@@ -46,6 +46,11 @@ install -Dm0644 %{SOURCE3} %{buildroot}%{_datadir}/pm290/pm290-cups.cil
 %{_datadir}/pm290/pm290-cups.cil
 
 %changelog
+* Sun Dec 06 2026 pm290 project - 0.1.7-1
+- Device discovery: lpinfo/printer setup lists nearby PM290 printers
+- 1284 device ID in the PPD for automatic driver matching
+- Works with any PM290: falls back to scanning when the saved printer is unreachable
+
 * Sun Dec 06 2026 pm290 project - 0.1.6-1
 - Zhou-Fang dithering (PM290Dither=ZhouFang)
 - A greyscale label that falls back to 1-bit uses the 1-bit brightness

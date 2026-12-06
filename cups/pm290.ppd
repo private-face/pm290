@@ -11,6 +11,7 @@
 *Manufacturer: "Labelnize"
 *Product: "(PM290)"
 *ModelName: "Labelnize PM290"
+*1284DeviceID: "MFG:Labelnize;MDL:PM290;CMD:TSPL;CLS:PRINTER;"
 *ShortNickName: "Labelnize PM290"
 *NickName: "Labelnize PM290 (pm290 backend)"
 *PSVersion: "(3010.000) 0"
