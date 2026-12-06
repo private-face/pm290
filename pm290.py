@@ -646,43 +646,63 @@ def gray_fits(height_dots: int, feed_mm: float, width_dots: int = HEAD_DOTS) -> 
     return (width_dots // 2) * (height_dots + mm_to_dots(feed_mm)) + 200 <= GRAY_MAX_JOB_BYTES
 
 
-def print_image(img: Image.Image, args) -> None:
-    gray = args.gray
-    if gray and not gray_fits(img.height, args.feed):
-        print(f"Note: greyscale labels are limited to about {gray_max_mm(args.feed):.0f} mm "
-              "by the printer; printing this one as a dithered 1-bit photo instead.")
-        gray = False
-        args.dither = args.dither or DEFAULT_DITHER
-    gamma = args.gamma if args.gamma is not None else (1.0 if gray else DEFAULT_GAMMA)
-    density = args.density or (GRAY_DENSITY if gray else DEFAULT_DENSITY)
-    if gray:
-        codes, size = to_gray4(img, args.dither or DEFAULT_DITHER, gamma)
-        preview = gray4_preview(codes, size)
-    else:
-        preview = to_bitmap(img, args.dither, args.threshold, gamma)
-        size = preview.size
-    w, h = size
-    print(f"Image: {w}x{h} dots = {dots_to_mm(w):.1f} x {dots_to_mm(h):.1f} mm (+{args.feed:g} mm feed)"
-          f"{', greyscale' if gray else ''}")
-    if args.preview:
-        preview.save(args.preview)
-        print(f"Preview written to {args.preview}; nothing printed.")
-        return
-    with Printer(find_address(), args.verbose) as p:
+class Rendered:
+    """A label ready to print: what it will look like and how to send it."""
+
+    def __init__(self, img: Image.Image, gray: bool, dither: str | None, threshold: int = 160,
+                 gamma: float | None = None, density: int | None = None, feed_mm: float = DEFAULT_FEED_MM,
+                 brightness: float = 1.0):
+        """img: fitted greyscale image (see fit_image). gamma/density None = the mode's default;
+        brightness multiplies the default gamma (ignored when gamma is given).
+        Greyscale labels longer than the printer accepts fall back to a dithered 1-bit photo
+        (self.fell_back is then True)."""
+        self.fell_back = gray and not gray_fits(img.height, feed_mm)
+        if self.fell_back:
+            gray, dither = False, dither or DEFAULT_DITHER
+        self.gray, self.feed_mm = gray, feed_mm
+        self.gamma = gamma if gamma is not None else (1.0 if gray else DEFAULT_GAMMA) * brightness
+        self.density = density or (GRAY_DENSITY if gray else DEFAULT_DENSITY)
+        if gray:
+            self.codes, self.size = to_gray4(img, dither or DEFAULT_DITHER, self.gamma)
+            self.preview = gray4_preview(self.codes, self.size)  # simulated print, "L"
+        else:
+            self.preview = to_bitmap(img, dither, threshold, self.gamma)  # exact dots, "1"
+            self.size = self.preview.size
+
+    def job(self) -> bytes:
+        if self.gray:
+            return build_gray_job(self.codes, self.size, self.density, self.feed_mm)
+        return build_job(self.preview, self.density, self.feed_mm)
+
+
+def send_jobs(job: bytes, copies: int = 1, verbose: bool = False, progress=print) -> None:
+    """Connect, check the printer is ready and print `copies` copies; SystemExit on failure."""
+    with Printer(find_address(), verbose) as p:
         st = p.status()
         if st != 0x00:
             sys.exit(f"Printer not ready: {describe_status(st)}")
-        if gray:
-            job = build_gray_job(codes, size, density, args.feed)
-        else:
-            job = build_job(preview, density, args.feed)
-        t0 = time.monotonic()
-        for i in range(args.copies):
-            if args.copies > 1:
-                print(f"Copy {i + 1}/{args.copies}...")
+        for i in range(copies):
+            if copies > 1:
+                progress(f"Copy {i + 1}/{copies}...")
             if not p.run_job(job):
                 sys.exit("Printer did not confirm the end of the job (check paper/lid/battery).")
-        print(f"Done in {time.monotonic() - t0:.1f} s.")
+
+
+def print_image(img: Image.Image, args) -> None:
+    r = Rendered(img, args.gray, args.dither, args.threshold, args.gamma, args.density, args.feed)
+    if r.fell_back:
+        print(f"Note: greyscale labels are limited to about {gray_max_mm(args.feed):.0f} mm "
+              "by the printer; printing this one as a dithered 1-bit photo instead.")
+    w, h = r.size
+    print(f"Image: {w}x{h} dots = {dots_to_mm(w):.1f} x {dots_to_mm(h):.1f} mm (+{args.feed:g} mm feed)"
+          f"{', greyscale' if r.gray else ''}")
+    if args.preview:
+        r.preview.save(args.preview)
+        print(f"Preview written to {args.preview}; nothing printed.")
+        return
+    t0 = time.monotonic()
+    send_jobs(r.job(), args.copies, args.verbose)
+    print(f"Done in {time.monotonic() - t0:.1f} s.")
 
 
 # --------------------------------------------------------------------------- commands

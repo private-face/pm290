@@ -1,0 +1,522 @@
+#!/usr/bin/python3
+"""pm290-gui: preview and print labels on the Labelnize / Nelko PM290.
+
+Shows exactly what the printer will produce (the actual 1-bit dots, or the
+simulated greyscale tones) on a 54 mm roll, updating live as the mode, dither,
+brightness and other settings change. Open, paste (Ctrl+V) or drop an image or
+PDF (first page), then Print (Ctrl+P).
+
+Uses the same code as the `pm290` CLI (pm290.py next to this script, or the one
+installed in /usr/lib/pm290). Needs GTK 4 + PyGObject and Pillow (the system
+python3 on Fedora Workstation/Silverblue has both); PDFs need pdftoppm.
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+
+sys.path[:0] = [os.path.dirname(os.path.realpath(__file__)), os.environ.get("PM290_LIB", "/usr/lib/pm290")]
+
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+from PIL import Image  # noqa: E402
+
+import pm290  # noqa: E402
+
+APP_ID = "net.pm290.Preview"
+ROLL_DOTS = pm290.mm_to_dots(54)  # the paper; the 48 mm head is centred on it
+INK = (28, 28, 32)  # darkest printed tone, as shown on screen
+PAPER = (250, 249, 243)
+TEAR = (210, 60, 60)
+
+MODES = (("Text / line art", "text"), ("Photo, 1-bit dither", "photo"), ("Photo, greyscale (HD)", "hd"))
+DITHERS = (("Sierra-3 (worms)", "sierra3"), ("Atkinson (worms, contrasty)", "atkinson"),
+           ("Blue noise", "bluenoise"), ("Bayer 8x8 (crosshatch)", "bayer8"))
+ROTATIONS = (0, 90, 180, 270)
+ZOOMS = (1, 2, 3, 4)
+# Brightness multiplies the mode's base gamma; the marks match the CUPS presets.
+BRIGHTNESS_MARKS = ((0.75, "Darker"), (1.0, "Normal"), (1.35, "Lighter"), (1.7, "Lightest"))
+THRESHOLD_MARKS = ((110, "Light"), (160, "Normal"), (210, "Bold"))
+FILE_PATTERNS = ("*.png", "*.jpg", "*.jpeg", "*.gif", "*.bmp", "*.webp", "*.tif", "*.tiff", "*.pdf")
+
+CSS = b"""
+.roll-bg { background-color: #3c3c40; }
+.dim { opacity: 0.7; }
+.warn { color: #e5a50a; }
+"""
+
+
+def load_source(path: str) -> Image.Image:
+    """Image file, or the first page of a PDF rendered at the printer's resolution."""
+    with open(path, "rb") as f:
+        is_pdf = f.read(5) == b"%PDF-"
+    if not is_pdf:
+        img = Image.open(path)
+        img.load()
+        return img
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "page")
+        subprocess.run(["pdftoppm", "-r", str(pm290.DPI), "-gray", "-png", "-singlefile",
+                        "-f", "1", "-l", "1", path, out], check=True, capture_output=True, timeout=60)
+        img = Image.open(out + ".png")
+        img.load()
+        return img
+
+
+def paper_view(r: "pm290.Rendered") -> Image.Image:
+    """The rendered label on a strip of roll paper, feed included, at 1 px per dot."""
+    prev = r.preview.convert("L")
+    w, h = prev.size
+    feed = pm290.mm_to_dots(r.feed_mm)
+    strip = Image.new("L", (ROLL_DOTS, h + feed), 255)
+    strip.paste(prev, ((ROLL_DOTS - w) // 2, 0))
+    rgb = Image.merge("RGB", [strip.point([round(a + (b - a) * v / 255) for v in range(256)])
+                              for a, b in zip(INK, PAPER)])
+    # dashed line where the label ends (tear it off here)
+    y = rgb.height - 1
+    for x in range(0, ROLL_DOTS, 8):
+        for dx in range(4):
+            if x + dx < ROLL_DOTS:
+                rgb.putpixel((x + dx, y), TEAR)
+    return rgb
+
+
+def to_texture(img: Image.Image) -> Gdk.Texture:
+    img = img.convert("RGB")
+    return Gdk.MemoryTexture.new(img.width, img.height, Gdk.MemoryFormat.R8G8B8,
+                                 GLib.Bytes.new(img.tobytes()), img.width * 3)
+
+
+def labelled_scale(lo, hi, step, value, marks, digits) -> Gtk.Scale:
+    s = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, step)
+    s.set_value(value)
+    s.set_digits(digits)
+    s.set_draw_value(True)
+    s.set_value_pos(Gtk.PositionType.RIGHT)
+    s.set_hexpand(True)
+    for i, (v, text) in enumerate(marks):  # alternate sides so close marks do not overlap
+        s.add_mark(v, Gtk.PositionType.BOTTOM if i % 2 else Gtk.PositionType.TOP, text)
+    return s
+
+
+class Window(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="PM290 Label Preview")
+        self.set_default_size(1320, 900)
+        self.source = None  # PIL image as loaded
+        self.source_id = 0
+        self.fit_cache = (None, None)
+        self.rendered = None
+        self.view = None
+        self.timer = 0
+        self.busy = False
+        self.pending = False
+        self.printing = False
+
+        header = Gtk.HeaderBar()
+        self.set_titlebar(header)
+        open_btn = Gtk.Button(label="Open...", action_name="win.open", tooltip_text="Open an image or PDF (Ctrl+O)")
+        header.pack_start(open_btn)
+        self.print_btn = Gtk.Button(label="Print", action_name="win.print", tooltip_text="Print (Ctrl+P)")
+        self.print_btn.add_css_class("suggested-action")
+        header.pack_end(self.print_btn)
+        self.spinner = Gtk.Spinner()
+        header.pack_end(self.spinner)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        self.set_child(root)
+        root.append(self._build_settings())
+        root.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+        root.append(self._build_preview())
+
+        for name, cb in (("open", self.on_open), ("paste", self.on_paste), ("print", self.on_print)):
+            act = Gio.SimpleAction.new(name, None)
+            act.connect("activate", cb)
+            self.add_action(act)
+        self.lookup_action("print").set_enabled(False)
+
+        drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        drop.set_gtypes([Gdk.FileList.__gtype__, Gdk.Texture.__gtype__])
+        drop.connect("drop", self.on_drop)
+        self.add_controller(drop)
+        self.update_sensitivity()
+
+    # ------------------------------------------------------------------ layout
+
+    def _row(self, grid, row, label, widget, tooltip=None):
+        lab = Gtk.Label(label=label, xalign=0)
+        grid.attach(lab, 0, row, 1, 1)
+        grid.attach(widget, 1, row, 1, 1)
+        if tooltip:
+            lab.set_tooltip_text(tooltip)
+            widget.set_tooltip_text(tooltip)
+        return lab
+
+    def _build_settings(self) -> Gtk.Widget:
+        g = Gtk.Grid(column_spacing=12, row_spacing=10, margin_top=14, margin_bottom=14,
+                     margin_start=14, margin_end=14)
+        g.set_size_request(380, -1)
+        row = 0
+
+        def heading(text):
+            nonlocal row
+            lab = Gtk.Label(xalign=0, margin_top=6 if row else 0)
+            lab.set_markup(f"<b>{text}</b>")
+            g.attach(lab, 0, row, 2, 1)
+            row += 1
+
+        heading("Image")
+        self.mode = Gtk.DropDown.new_from_strings([m[0] for m in MODES])
+        self._row(g, row, "Mode", self.mode,
+                  "Text: sharp black/white cutoff. Photo: dithered 1-bit. "
+                  f"Greyscale: real grey tones, labels up to ~{pm290.gray_max_mm(pm290.DEFAULT_FEED_MM):.0f} mm")
+        row += 1
+        self.dither = Gtk.DropDown.new_from_strings([d[0] for d in DITHERS])
+        self.dither_lab = self._row(g, row, "Dither", self.dither, "How grey tones are made from dots")
+        row += 1
+        self.brightness = labelled_scale(0.5, 2.0, 0.05, 1.0, BRIGHTNESS_MARKS, 2)
+        self.brightness_lab = self._row(
+            g, row, "Brightness", self.brightness,
+            "Lightens or darkens mid-tones before dithering (multiplies the mode's gamma; "
+            "the marks match the CUPS Brightness presets). Not used in Text mode.")
+        row += 1
+        self.threshold = labelled_scale(0, 255, 1, 160, THRESHOLD_MARKS, 0)
+        self.threshold_lab = self._row(g, row, "Threshold", self.threshold,
+                  "Text mode: pixels darker than this print black. Higher = bolder.")
+        row += 1
+
+        heading("Layout")
+        self.rotate = Gtk.DropDown.new_from_strings([f"{r} deg" for r in ROTATIONS])
+        self._row(g, row, "Rotate", self.rotate, "Clockwise")
+        row += 1
+        self.trim = Gtk.CheckButton(label="Crop white borders", active=True)
+        g.attach(self.trim, 1, row, 1, 1)
+        row += 1
+        self.fill = Gtk.CheckButton(label="Scale to the full 48 mm width", active=True,
+                                    tooltip_text="Off: keep the size at 203 dpi, only shrink if too wide")
+        g.attach(self.fill, 1, row, 1, 1)
+        row += 1
+        self.length = Gtk.SpinButton.new_with_range(0, 2000, 5)
+        self.length.set_value(0)
+        self._row(g, row, "Max length (mm)", self.length, "Shrink to at most this length; 0 = no limit")
+        row += 1
+
+        heading("Printer")
+        self.darkness = Gtk.DropDown.new_from_strings(["Default"] + [str(i) for i in range(1, 16)])
+        self._row(g, row, "Darkness", self.darkness,
+                  f"Print-head heat (1-15). Default: {pm290.DEFAULT_DENSITY}, "
+                  f"{pm290.GRAY_DENSITY} for greyscale. Not shown in the preview.")
+        row += 1
+        self.feed = Gtk.SpinButton.new_with_range(0, 50, 1)
+        self.feed.set_value(pm290.DEFAULT_FEED_MM)
+        self._row(g, row, "Feed (mm)", self.feed, "Blank paper after the label so it clears the tear bar (~10 mm)")
+        row += 1
+        self.copies = Gtk.SpinButton.new_with_range(1, 99, 1)
+        self._row(g, row, "Copies", self.copies)
+        row += 1
+
+        heading("View")
+        self.zoom = Gtk.DropDown.new_from_strings([f"{z}x" for z in ZOOMS])
+        self.zoom.set_selected(ZOOMS.index(2))
+        self._row(g, row, "Zoom", self.zoom, "1 screen pixel per printer dot at 1x")
+        row += 1
+
+        self.info = Gtk.Label(xalign=0, wrap=True, margin_top=10)
+        self.info.set_selectable(True)
+        g.attach(self.info, 0, row, 2, 1)
+        row += 1
+        self.warn = Gtk.Label(xalign=0, wrap=True)
+        self.warn.add_css_class("warn")
+        g.attach(self.warn, 0, row, 2, 1)
+        row += 1
+        self.status = Gtk.Label(xalign=0, wrap=True)
+        g.attach(self.status, 0, row, 2, 1)
+
+        for w in (self.mode, self.dither, self.rotate, self.darkness, self.zoom):
+            w.connect("notify::selected", self.on_setting)
+        for w in (self.brightness, self.threshold):
+            w.connect("value-changed", self.on_setting)
+        for w in (self.length, self.feed, self.copies):
+            w.connect("value-changed", self.on_setting)
+        for w in (self.trim, self.fill):
+            w.connect("toggled", self.on_setting)
+        self.mode.set_selected(1)
+
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_width=True)
+        scroll.set_hexpand(False)  # do not inherit the scales' hexpand; the preview gets the space
+        scroll.set_child(g)
+        return scroll
+
+    def _build_preview(self) -> Gtk.Widget:
+        self.picture = Gtk.Picture(can_shrink=False, halign=Gtk.Align.CENTER, valign=Gtk.Align.START,
+                                   margin_top=24, margin_bottom=24)
+        self.placeholder = Gtk.Label(label="Open, paste (Ctrl+V) or drop an image or PDF",
+                                     vexpand=True, hexpand=True)
+        self.placeholder.add_css_class("dim")
+        self.stack = Gtk.Stack()
+        self.stack.add_named(self.placeholder, "empty")
+        scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
+        scroll.set_child(self.picture)
+        self.stack.add_named(scroll, "preview")
+        self.stack.add_css_class("roll-bg")
+        self.placeholder.set_markup('<span foreground="#cccccc">Open, paste (Ctrl+V) or drop an image or PDF</span>')
+        return self.stack
+
+    # ------------------------------------------------------------------ settings
+
+    def params(self) -> SimpleNamespace:
+        mode = MODES[self.mode.get_selected()][1]
+        dk = self.darkness.get_selected()
+        return SimpleNamespace(
+            mode=mode,
+            dither=DITHERS[self.dither.get_selected()][1] if mode != "text" else None,
+            brightness=self.brightness.get_value(),
+            threshold=int(self.threshold.get_value()),
+            density=dk or None,
+            feed=self.feed.get_value(),
+            rotate=ROTATIONS[self.rotate.get_selected()],
+            trim=self.trim.get_active(),
+            native=not self.fill.get_active(),
+            length=self.length.get_value() or None,
+        )
+
+    def update_sensitivity(self):
+        """Show only the controls the current mode uses: Text mode cuts at the threshold;
+        the photo modes dither, with brightness correction."""
+        photo = MODES[self.mode.get_selected()][1] != "text"
+        for w in (self.dither, self.dither_lab, self.brightness, self.brightness_lab):
+            w.set_visible(photo)
+        for w in (self.threshold, self.threshold_lab):
+            w.set_visible(not photo)
+
+    def on_setting(self, widget, *_):
+        if widget is self.zoom:
+            self.show_view()
+            return
+        if widget in (self.copies,):
+            return
+        self.update_sensitivity()
+        self.schedule()
+
+    # ------------------------------------------------------------------ rendering
+
+    def set_source(self, img: Image.Image, name: str):
+        self.source = img
+        self.source_id += 1
+        self.set_title(f"{name} - PM290 Label Preview")
+        self.status.set_text("")
+        self.schedule(delay=0)
+
+    def schedule(self, delay=150):
+        if self.source is None:
+            return
+        if self.timer:
+            GLib.source_remove(self.timer)
+        self.timer = GLib.timeout_add(delay, self.start_render)
+
+    def start_render(self):
+        self.timer = 0
+        if self.busy:
+            self.pending = True
+            return False
+        self.busy = True
+        self.spinner.start()
+        threading.Thread(target=self.render, args=(self.source, self.source_id, self.params()), daemon=True).start()
+        return False
+
+    def render(self, source, source_id, p):
+        """Worker thread: fit (cached), convert, compose the paper view."""
+        try:
+            key = (source_id, p.rotate, p.trim, p.native, p.length)
+            cached_key, fitted = self.fit_cache
+            if cached_key != key:
+                fitted = pm290.fit_image(source, SimpleNamespace(
+                    rotate=p.rotate, trim=p.trim, width=None, length=p.length, native=p.native))
+                self.fit_cache = (key, fitted)
+            t0 = time.monotonic()
+            r = pm290.Rendered(fitted, p.mode == "hd", p.dither, p.threshold, None, p.density, p.feed, p.brightness)
+            view = paper_view(r)
+            result = (r, view, time.monotonic() - t0, None)
+        except Exception as e:  # show, don't crash the UI
+            result = (None, None, 0, e)
+        GLib.idle_add(self.render_done, *result)
+
+    def render_done(self, r, view, secs, err):
+        self.busy = False
+        if self.pending:
+            self.pending = False
+            self.start_render()
+        else:
+            self.spinner.stop()
+        if err is not None:
+            self.status.set_text(f"Error: {err}")
+            return False
+        self.rendered, self.view = r, view
+        w, h = r.size
+        kind = "greyscale (16 levels)" if r.gray else "1-bit"
+        dk = self.darkness.get_selected() or f"{r.density} (default)"
+        self.info.set_text(
+            f"{pm290.dots_to_mm(w):.0f} x {pm290.dots_to_mm(h):.1f} mm + {r.feed_mm:g} mm feed\n"
+            f"{w} x {h} dots, {kind}, darkness {dk}"
+            + (f", gamma {r.gamma:.2f}" if self.dither.get_visible() or r.fell_back else ""))
+        if r.fell_back:
+            self.warn.set_text(f"Too long for greyscale (max ~{pm290.gray_max_mm(r.feed_mm):.0f} mm with this "
+                               "feed): it will print as a 1-bit photo, as shown.")
+        elif r.gray:
+            self.warn.set_text("Greyscale tones are simulated from measured prints.")
+        else:
+            self.warn.set_text("")
+        self.lookup_action("print").set_enabled(not self.printing)
+        self.show_view()
+        return False
+
+    def show_view(self):
+        if self.view is None:
+            return
+        z = ZOOMS[self.zoom.get_selected()]
+        v = self.view if z == 1 else self.view.resize((self.view.width * z, self.view.height * z),
+                                                      Image.Resampling.NEAREST)
+        self.picture.set_paintable(to_texture(v))
+        self.stack.set_visible_child_name("preview")
+
+    # ------------------------------------------------------------------ input
+
+    def open_path(self, path: str):
+        try:
+            img = load_source(path)
+        except FileNotFoundError:
+            self.status.set_text("PDF support needs pdftoppm (poppler-utils)." if path.lower().endswith(".pdf")
+                                 else f"Not found: {path}")
+            return
+        except Exception as e:
+            self.status.set_text(f"Cannot open {os.path.basename(path)}: {e}")
+            return
+        self.set_source(img, os.path.basename(path))
+
+    def open_texture(self, texture: Gdk.Texture, name: str):
+        import io
+        data = texture.save_to_png_bytes().get_data()
+        img = Image.open(io.BytesIO(data))
+        img.load()
+        self.set_source(img, name)
+
+    def on_open(self, *_):
+        dlg = Gtk.FileDialog(title="Open image or PDF")
+        flt = Gtk.FileFilter(name="Images and PDF")
+        for pat in FILE_PATTERNS:
+            flt.add_suffix(pat[2:])
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(flt)
+        dlg.set_filters(filters)
+        dlg.set_default_filter(flt)
+
+        def done(d, res):
+            try:
+                f = d.open_finish(res)
+            except GLib.Error:
+                return  # cancelled
+            if f and f.get_path():
+                self.open_path(f.get_path())
+        dlg.open(self, None, done)
+
+    def on_paste(self, *_):
+        cb = self.get_clipboard()
+
+        def got_texture(c, res):
+            try:
+                tex = c.read_texture_finish(res)
+            except GLib.Error:
+                tex = None
+            if tex is not None:
+                self.open_texture(tex, "Pasted image")
+            else:
+                c.read_value_async(Gdk.FileList.__gtype__, GLib.PRIORITY_DEFAULT, None, got_files)
+
+        def got_files(c, res):
+            try:
+                files = c.read_value_finish(res).get_files()
+            except (GLib.Error, AttributeError):
+                files = []
+            if files and files[0].get_path():
+                self.open_path(files[0].get_path())
+            else:
+                self.status.set_text("The clipboard has no image.")
+        cb.read_texture_async(None, got_texture)
+
+    def on_drop(self, target, value, x, y):
+        if isinstance(value, Gdk.Texture):
+            self.open_texture(value, "Dropped image")
+            return True
+        files = value.get_files() if value is not None else []
+        if files and files[0].get_path():
+            self.open_path(files[0].get_path())
+            return True
+        return False
+
+    # ------------------------------------------------------------------ print
+
+    def on_print(self, *_):
+        if self.rendered is None or self.printing or self.busy or self.timer:
+            return  # nothing yet, or the preview is out of date
+        r, copies = self.rendered, int(self.copies.get_value())
+        self.printing = True
+        self.lookup_action("print").set_enabled(False)
+        self.status.set_text("Connecting...")
+
+        def progress(msg):
+            GLib.idle_add(self.status.set_text, msg)
+
+        def work():
+            t0 = time.monotonic()
+            try:
+                progress("Printing..." if copies == 1 else f"Copy 1/{copies}...")
+                pm290.send_jobs(r.job(), copies, progress=progress)
+                msg = f"Printed in {time.monotonic() - t0:.0f} s."
+            except SystemExit as e:
+                msg = str(e) or "Printing failed."
+            except Exception as e:
+                msg = f"Printing failed: {e}"
+            GLib.idle_add(self.print_done, msg)
+        threading.Thread(target=work, daemon=True).start()
+
+    def print_done(self, msg):
+        self.printing = False
+        self.status.set_text(msg)
+        self.lookup_action("print").set_enabled(self.rendered is not None)
+        return False
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN | Gio.ApplicationFlags.NON_UNIQUE)
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        css = Gtk.CssProvider()
+        css.load_from_data(CSS, len(CSS))
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.set_accels_for_action("win.open", ["<Control>o"])
+        self.set_accels_for_action("win.paste", ["<Control>v"])
+        self.set_accels_for_action("win.print", ["<Control>p"])
+        self.set_accels_for_action("window.close", ["<Control>w", "<Control>q"])
+
+    def do_activate(self):
+        Window(self).present()
+
+    def do_open(self, files, n, hint):
+        win = Window(self)
+        win.present()
+        if files and files[0].get_path():
+            win.open_path(files[0].get_path())
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv))

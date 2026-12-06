@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PM290 Label Preview
+Comment=Preview and print labels on the PM290 thermal printer
+Exec=pm290-gui %f
+Icon=printer
+Terminal=false
+Categories=Graphics;Utility;
+MimeType=image/png;image/jpeg;image/gif;image/bmp;image/webp;image/tiff;application/pdf;
+StartupWMClass=pm290-gui

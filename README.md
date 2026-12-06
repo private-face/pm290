@@ -141,6 +141,31 @@ correction off.
 The printer can't feed paper backwards. After a tear, the next label starts with about
 10 mm of blank paper, because that is the stretch between the print head and the tear bar.
 
+## Preview app
+
+`pm290-gui` is a small GTK 4 window that shows exactly what will print: the real 1-bit
+dots, or the simulated greyscale tones, on a 54 mm strip of roll with the feed and the tear
+line. The preview updates as you change mode, dither, brightness, threshold, rotation,
+cropping, length and feed. Print dialogs can't do this, because the processing happens in
+the printer driver after the app has drawn its preview.
+
+- Open (Ctrl+O), paste (Ctrl+V) or drag in an image or a PDF (first page, rendered at
+  203 dpi with `pdftoppm`). Ctrl+P prints.
+- The settings panel shows the label size. It warns when a greyscale label is too long
+  and will print as a 1-bit photo, and the preview then shows that 1-bit version.
+- The Brightness marks match the CUPS driver's Brightness presets. Settings you like here
+  carry over to the print dialog.
+- Darkness (heat) does not change the preview.
+
+It uses the system Python, which already has GTK 4, PyGObject and Pillow on Fedora
+Workstation and Silverblue, and imports `pm290.py` from its own folder. To start it from
+the app menu:
+
+```bash
+ln -s "$PWD/pm290-gui" ~/.local/bin/pm290-gui
+cp pm290-gui.desktop ~/.local/share/applications/
+```
+
 ## Printing from apps (CUPS)
 
 `cups/` holds a CUPS backend (`pm290-backend`), a PPD and a SELinux policy module.
