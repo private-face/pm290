@@ -1,5 +1,5 @@
 Name:           pm290-cups
-Version:        0.1.5
+Version:        0.1.6
 Release:        1%{?dist}
 Summary:        CUPS backend and PPD for the Labelnize/Nelko PM290 label printer
 License:        LicenseRef-Unspecified
@@ -46,6 +46,10 @@ install -Dm0644 %{SOURCE3} %{buildroot}%{_datadir}/pm290/pm290-cups.cil
 %{_datadir}/pm290/pm290-cups.cil
 
 %changelog
+* Sun Dec 06 2026 pm290 project - 0.1.6-1
+- Zhou-Fang dithering (PM290Dither=ZhouFang)
+- A greyscale label that falls back to 1-bit uses the 1-bit brightness
+
 * Fri Dec 04 2026 pm290 project - 0.1.5-1
 - Greyscale jobs over the printer's ~128 KB limit fall back to 1-bit photo mode
 - Overall job deadline, so a stalled printer cannot hang a CUPS job

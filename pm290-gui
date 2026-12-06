@@ -38,6 +38,7 @@ TEAR = (210, 60, 60)
 
 MODES = (("Text / line art", "text"), ("Photo, 1-bit dither", "photo"), ("Photo, greyscale (HD)", "hd"))
 DITHERS = (("Sierra-3 (worms)", "sierra3"), ("Atkinson (worms, contrasty)", "atkinson"),
+           ("Zhou-Fang (smooth, no worms)", "zhoufang"),
            ("Blue noise", "bluenoise"), ("Bayer 8x8 (crosshatch)", "bayer8"))
 ROTATIONS = (0, 90, 180, 270)
 ZOOMS = (1, 2, 3, 4)

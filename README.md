@@ -119,12 +119,13 @@ all tone conversion happens on the host. Without `--dither` (and without `--gray
 pixel is set black or white at `--threshold`. That is the right choice for text,
 barcodes and line art.
 
-There are three looks, and each method works in both 1-bit and `--gray` mode:
+There are four looks, and each method works in both 1-bit and `--gray` mode:
 
 | `--dither METHOD` | Pattern | Character |
 |---|---|---|
 | `sierra3` (default) | worms | 3-row Sierra error diffusion. Smooth, detailed, with few artifacts. |
 | `atkinson` | worms | Spreads only 6/8 of the error, so highlights stay crisp and dots spread less. Shadows and highlights clip sooner. |
+| `zhoufang` | (almost) none | Zhou-Fang variable-coefficient error diffusion. The diffusion weights change with the tone, and the threshold gets a tone-dependent random nudge. That breaks up the worms and regular patterns that plain error diffusion forms in mid-tones, while keeping its detail. |
 | `bluenoise` | noise | Ordered dither with a 64x64 blue-noise threshold map (void-and-cluster). An even, grain-like texture with no worms and no grid. |
 | `bayer8` | crosshatch | 8x8 Bayer ordered dither: a regular cross-hatch pattern with 64 tone steps. A retro look that suits flat areas and graphics. |
 
@@ -212,7 +213,7 @@ picks up the new options.
 |---|---|
 | Media Size | 48 mm x Auto (up to 200 mm; trimmed to the content) |
 | Print Mode | Text and line art (default), Photo (1-bit dithered), Photo greyscale (HD) |
-| Dithering | Sierra-3, Atkinson, Blue noise, Bayer 8x8 |
+| Dithering | Sierra-3, Atkinson, Zhou-Fang, Blue noise, Bayer 8x8 |
 | Brightness | Darker / Normal / Lighter / Lightest. Gamma before dithering; photo modes only |
 | Text Weight | Light / Normal / Bold. Black/white threshold; text mode only |
 | Darkness | Printer default (8, HD 15) or 1-15. The printer's heat setting |

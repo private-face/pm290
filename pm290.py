@@ -279,6 +279,57 @@ DIFFUSION_KERNELS = {
         (-1, 2, 2), (0, 2, 3), (1, 2, 2),
     ), 32),
 }
+# Zhou & Fang, "Improving mid-tone quality of variable-coefficient error diffusion
+# using threshold modulation" (SIGGRAPH 2003): Ostromoukhov-style error diffusion
+# whose three weights (right, down-left, down) depend on the pixel's tone, plus a
+# random threshold whose strength also depends on the tone, to break up the
+# regular patterns plain error diffusion forms near 1/4, 1/3 and 1/2 grey. Tables
+# for tones 0..127 (mirrored for 128..255), normalised from libdither
+# (github.com/robertkist/libdither, BSD-style licence).
+ZHOU_FANG_WEIGHTS = (
+    (0.7222, 0.0, 0.2778), (0.7226, 0.0, 0.2774), (0.6824, 0.0009, 0.3167), (0.6376, 0.0, 0.3624),
+    (0.62, 0.0, 0.38), (0.6066, 0.038, 0.3554), (0.5931, 0.076, 0.3309), (0.5797, 0.114, 0.3063),
+    (0.5663, 0.1519, 0.2818), (0.5529, 0.1899, 0.2572), (0.5394, 0.2279, 0.2327), (0.5333, 0.2355, 0.2312),
+    (0.5272, 0.2431, 0.2297), (0.5211, 0.2507, 0.2282), (0.515, 0.2583, 0.2267), (0.5089, 0.2659, 0.2252),
+    (0.5028, 0.2735, 0.2237), (0.4967, 0.2811, 0.2222), (0.4906, 0.2887, 0.2207), (0.4845, 0.2964, 0.2192),
+    (0.4783, 0.304, 0.2177), (0.4722, 0.3116, 0.2162), (0.4661, 0.3192, 0.2147), (0.467, 0.3179, 0.2151),
+    (0.4679, 0.3166, 0.2156), (0.4687, 0.3153, 0.216), (0.4696, 0.314, 0.2164), (0.4705, 0.3127, 0.2168),
+    (0.4713, 0.3114, 0.2173), (0.4722, 0.3101, 0.2177), (0.4731, 0.3088, 0.2181), (0.474, 0.3075, 0.2186),
+    (0.4748, 0.3062, 0.219), (0.4729, 0.298, 0.2291), (0.471, 0.2899, 0.2391), (0.4691, 0.2817, 0.2492),
+    (0.4672, 0.2735, 0.2593), (0.4653, 0.2654, 0.2693), (0.4634, 0.2572, 0.2794), (0.4615, 0.2491, 0.2894),
+    (0.4596, 0.2409, 0.2995), (0.4523, 0.286, 0.2617), (0.445, 0.3311, 0.2239), (0.4376, 0.3763, 0.1861),
+    (0.4303, 0.4214, 0.1483), (0.427, 0.4219, 0.1511), (0.4237, 0.4225, 0.1538), (0.4204, 0.423, 0.1566),
+    (0.4171, 0.4236, 0.1594), (0.4138, 0.4241, 0.1621), (0.4105, 0.4246, 0.1649), (0.4071, 0.4252, 0.1677),
+    (0.4038, 0.4257, 0.1704), (0.4005, 0.4263, 0.1732), (0.3972, 0.4268, 0.176), (0.3939, 0.4273, 0.1788),
+    (0.3906, 0.4279, 0.1815), (0.3873, 0.4284, 0.1843), (0.384, 0.429, 0.1871), (0.3807, 0.4295, 0.1898),
+    (0.3774, 0.43, 0.1926), (0.374, 0.4306, 0.1954), (0.3707, 0.4311, 0.1982), (0.3674, 0.4317, 0.2009),
+    (0.3641, 0.4322, 0.2037), (0.3667, 0.4455, 0.1878), (0.3693, 0.4588, 0.172), (0.3719, 0.472, 0.1561),
+    (0.3744, 0.4853, 0.1402), (0.377, 0.4986, 0.1244), (0.3796, 0.5119, 0.1085), (0.3822, 0.5252, 0.0926),
+    (0.3848, 0.5384, 0.0768), (0.3888, 0.5338, 0.0773), (0.3929, 0.5293, 0.0779), (0.3969, 0.5247, 0.0784),
+    (0.401, 0.5201, 0.0789), (0.405, 0.5155, 0.0795), (0.3992, 0.4937, 0.1071), (0.3934, 0.4719, 0.1347),
+    (0.3876, 0.4501, 0.1623), (0.3818, 0.4283, 0.1899), (0.376, 0.4065, 0.2175), (0.3702, 0.3847, 0.2451),
+    (0.3645, 0.3629, 0.2727), (0.3587, 0.3411, 0.3003), (0.3569, 0.3439, 0.2992), (0.3552, 0.3467, 0.2982),
+    (0.3534, 0.3495, 0.2971), (0.3517, 0.3522, 0.2961), (0.3499, 0.355, 0.295), (0.3482, 0.3578, 0.294),
+    (0.3464, 0.3606, 0.293), (0.3447, 0.3634, 0.2919), (0.3429, 0.3662, 0.2909), (0.3412, 0.369, 0.2898),
+    (0.3426, 0.3678, 0.2896), (0.3441, 0.3666, 0.2893), (0.3455, 0.3654, 0.2891), (0.347, 0.3642, 0.2888),
+    (0.3484, 0.363, 0.2886), (0.3499, 0.3618, 0.2883), (0.3513, 0.3606, 0.2881), (0.347, 0.3637, 0.2893),
+    (0.3426, 0.3668, 0.2905), (0.3383, 0.37, 0.2918), (0.3339, 0.3731, 0.293), (0.3295, 0.3762, 0.2942),
+    (0.3304, 0.3769, 0.2928), (0.3312, 0.3775, 0.2913), (0.332, 0.3782, 0.2898), (0.3328, 0.3789, 0.2883),
+    (0.3336, 0.3795, 0.2869), (0.3349, 0.3783, 0.2868), (0.3361, 0.377, 0.2868), (0.3374, 0.3758, 0.2868),
+    (0.3387, 0.3745, 0.2868), (0.34, 0.3733, 0.2868), (0.3412, 0.372, 0.2868), (0.3425, 0.3707, 0.2868),
+    (0.3438, 0.3695, 0.2867), (0.3451, 0.3682, 0.2867), (0.3463, 0.367, 0.2867), (0.3476, 0.3657, 0.2867),
+    (0.3489, 0.3644, 0.2867), (0.3501, 0.3632, 0.2867), (0.3514, 0.3619, 0.2867), (0.3527, 0.3607, 0.2866),
+)
+ZHOU_FANG_STRENGTH = (  # threshold modulation strength, percent
+    0, 0, 1, 2, 3, 3, 4, 5, 6, 6, 7, 8, 9, 9, 10, 11,
+    12, 12, 13, 14, 15, 15, 16, 17, 18, 18, 19, 20, 21, 21, 22, 23,
+    24, 24, 25, 26, 27, 27, 28, 29, 30, 31, 32, 33, 34, 34, 35, 36,
+    37, 38, 38, 39, 40, 41, 42, 42, 43, 44, 45, 46, 46, 47, 48, 49,
+    50, 53, 56, 59, 62, 65, 68, 71, 75, 78, 81, 84, 87, 90, 93, 96,
+    100, 100, 100, 100, 100, 100, 91, 83, 75, 66, 58, 50, 41, 33, 25, 17,
+    21, 26, 31, 35, 40, 45, 50, 54, 58, 62, 66, 70, 71, 73, 75, 77,
+    79, 80, 81, 83, 84, 86, 87, 88, 90, 91, 93, 94, 95, 97, 98, 100,
+)
 BW_PALETTE = ((0, 0), (255, 255))  # (printed lightness 0-255, output code)
 # Greyscale ("HD") mode: 4-bit levels 0 (black) .. 15 (white). Lightness of each
 # level as printed at DENSITY 15, measured from a photographed calibration strip
@@ -383,9 +434,9 @@ _BLUENOISE64_B64 = (
 )
 BLUENOISE64 = (64, list(base64.b64decode("".join(_BLUENOISE64_B64))))
 ORDERED_MAPS = {"bayer8": BAYER8, "bluenoise": BLUENOISE64}
-# Three looks: error diffusion ("worms": sierra3, atkinson), blue noise ("noise"),
-# Bayer 8x8 ("crosshatch").
-DITHER_METHODS = ("sierra3", "atkinson", "bluenoise", "bayer8")
+# Three looks: error diffusion ("worms": sierra3, atkinson; zhoufang has hardly any),
+# blue noise ("noise"), Bayer 8x8 ("crosshatch").
+DITHER_METHODS = ("sierra3", "atkinson", "zhoufang", "bluenoise", "bayer8")
 DEFAULT_DITHER = "sierra3"
 DEFAULT_GAMMA = 1.5
 
@@ -410,6 +461,8 @@ def error_diffuse(img: Image.Image, method: str, palette=BW_PALETTE) -> bytearra
     Returns one output code per pixel. The error is computed against the
     palette entry's *printed* lightness, so a non-linear printer is corrected.
     """
+    if method == "zhoufang":
+        return zhou_fang(img, palette)
     kernel, div = DIFFUSION_KERNELS[method]
     lut = _nearest_lut(palette)
     w, h = img.size
@@ -431,6 +484,67 @@ def error_diffuse(img: Image.Image, method: str, palette=BW_PALETTE) -> bytearra
                 ny = y + dy
                 if 0 <= nx < w and ny < h:
                     px[ny * w + nx] += err * wt
+    return out
+
+
+def _brackets(palette) -> list[tuple[int, int, int, int]]:
+    """Per lightness 0..255: (lower value, lower code, upper value, upper code) of the
+    two palette entries around it."""
+    pal = sorted(palette)
+    out = []
+    for v in range(256):
+        for (a, ca), (b, cb) in zip(pal, pal[1:]):
+            if v <= b:
+                out.append((a, ca, b, cb))
+                break
+    return out
+
+
+def zhou_fang(img: Image.Image, palette=BW_PALETTE, seed: int = 0) -> bytearray:
+    """Zhou-Fang variable-coefficient error diffusion with threshold modulation.
+
+    With more than two palette entries, each pixel is placed between the two entries
+    around it and the tone-dependent weights and threshold use its position within
+    that interval. The random threshold uses a fixed seed, so the preview and the
+    print get the same dots.
+    """
+    import random
+    rnd = random.Random(seed).random
+    brackets = _brackets(palette)
+    w, h = img.size
+    src = img.tobytes()
+    px = [float(v) for v in src]
+    out = bytearray(w * h)
+    for y in range(h):
+        rev = y % 2 == 1  # serpentine; mirror the kernel on reverse rows
+        xs = range(w - 1, -1, -1) if rev else range(w)
+        side = -1 if rev else 1
+        for x in xs:
+            i = y * w + x
+            # tone of the original pixel within its interval, folded to 0..127
+            a, _, b, _ = brackets[src[i]]
+            t = round((src[i] - a) * 255 / (b - a)) if b > a else 0
+            t = min(t, 255 - t)
+            # interval of the value with the error added; pick its upper entry when the
+            # value passes a threshold raised by a random, tone-dependent amount
+            old = px[i]
+            a, ca, b, cb = brackets[min(255, max(0, round(old)))]
+            thr = 0.5 + rnd() * 0.5 * ZHOU_FANG_STRENGTH[t] / 100
+            if old >= a + thr * (b - a):
+                value, out[i] = b, cb
+            else:
+                value, out[i] = a, ca
+            err = old - value
+            if err == 0:
+                continue
+            wr, wdl, wd = ZHOU_FANG_WEIGHTS[t]
+            if 0 <= x + side < w:
+                px[i + side] += err * wr
+            if y + 1 < h:
+                j = i + w
+                if 0 <= x - side < w:
+                    px[j - side] += err * wdl
+                px[j] += err * wd
     return out
 
 

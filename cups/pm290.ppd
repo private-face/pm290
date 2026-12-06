@@ -71,6 +71,7 @@
 *DefaultPM290Dither: Sierra3
 *PM290Dither Sierra3/Sierra-3 (worms): ""
 *PM290Dither Atkinson/Atkinson (worms, crisp highlights): ""
+*PM290Dither ZhouFang/Zhou-Fang (smooth, no worms): ""
 *PM290Dither BlueNoise/Blue noise: ""
 *PM290Dither Bayer8/Bayer 8x8 (crosshatch): ""
 *CloseUI: *PM290Dither

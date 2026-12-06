@@ -11,7 +11,7 @@ options and sent with the same code as the `pm290` CLI.
 
 Job options (from the PPD):
   PM290Mode        Text | Photo | HD
-  PM290Dither      Sierra3 | Atkinson | BlueNoise | Bayer8
+  PM290Dither      Sierra3 | Atkinson | ZhouFang | BlueNoise | Bayer8
   PM290Darkness    Default | 1..15
   PM290Brightness  Darker | Normal | Lighter | Lightest
   PM290Threshold   Light | Normal | Bold
@@ -32,7 +32,7 @@ CUPS_BACKEND_OK = 0
 CUPS_BACKEND_FAILED = 1
 CUPS_BACKEND_RETRY = 6
 
-DITHERS = {"Sierra3": "sierra3", "Atkinson": "atkinson", "BlueNoise": "bluenoise", "Bayer8": "bayer8"}
+DITHERS = {"Sierra3": "sierra3", "Atkinson": "atkinson", "ZhouFang": "zhoufang", "BlueNoise": "bluenoise", "Bayer8": "bayer8"}
 BRIGHTNESS = {"Darker": 0.75, "Normal": 1.0, "Lighter": 1.35, "Lightest": 1.7}
 THRESHOLDS = {"Light": 110, "Normal": 160, "Bold": 210}
 BLANK = 250  # rows whose pixels are all >= this count as blank when trimming
